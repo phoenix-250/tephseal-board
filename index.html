@@ -552,7 +552,8 @@ const ROLES = {
   sales:   { label:"Sales",         desc:"Salespeople and sales managers: add, edit and track units for your store.", tabs:["add","queue","board","view"] },
   finance: { label:"Finance",       desc:"Add the protection products you sold.",            tabs:["queue","add","view"] },
   shop:    { label:"Detail shop",   desc:"The big screen and status updates for detailers.",  tabs:["board","queue"] },
-  area:    { label:"Area manager",  desc:"All stores at a glance, plus setup.",               tabs:["stores","board","view","queue","add","settings"] }
+  area:    { label:"Area manager",  desc:"All stores at a glance, plus setup.",               tabs:["stores","board","view","queue","add","settings"] },
+  corp:    { label:"Corporate",     desc:"View all stores. View only: can't change anything.", tabs:["stores","board","view","queue"] }
 };
 const TAB_LABEL = { add:"Add unit", queue:"Queue", board:"Shop board", stores:"All stores", settings:"Setup", used:"Used cars", view:"View store" };
 const FORM_VIEWS = new Set(["add","settings"]);
@@ -562,19 +563,22 @@ const perms = r => ({
   products:["finance","sales","area"].includes(r),
   edit:    ["sales","area"].includes(r),
   del:     ["sales","area"].includes(r),
-  add:     r !== "shop"
+  add:     r !== "shop" && r !== "corp"
 });
+// Area managers and corporate see every store. Corporate is view only (see S.canWrite).
+const seesAll = () => S.role === "area" || S.role === "corp";
 
 /* ---------- state ---------- */
 const S = {
   role: LS.get("role", null), store: LS.get("store", null), me: LS.get("me", ""),
   view: null, jobs: [], config: { stores: [], products: null, logoId: null },
-  loaded: false, live: false, canWrite: true, assets: null,
+  loaded: false, live: false, get canWrite(){ return this.role !== "corp"; }, assets: null,
   unlock: LS.get("unlock", null), lock: LS.get("lock", null),
   filter: "active", sheet: null, sound: false, tv: false,
   addDone: null, dupeOk: false, newIds: new Map()
 };
 if (S.role === "manager"){ S.role = "sales"; LS.set("role", "sales"); if (S.unlock && S.unlock.role === "manager"){ S.unlock.role = "sales"; LS.set("unlock", S.unlock); } }
+if (S.role && !ROLES[S.role]){ S.role = null; LS.set("role", null); }
 if (!S.lock && S.unlock && S.unlock.role !== "area" && S.unlock.store){ S.lock = S.unlock.store; LS.set("lock", S.lock); }
 const boot = Date.now();
 try{ if (sessionStorage.getItem("tvAgain") === "1"){ sessionStorage.removeItem("tvAgain"); S.tv = true; S.tvAgain = true; } }catch(e){}
@@ -642,11 +646,13 @@ const mine = new Set();
 function upsertLocal(j){ const i = S.jobs.findIndex(x => x.id === j.id); if (i >= 0) S.jobs[i] = j; else S.jobs.unshift(j); }
 const api = {
   async add(data){
+    if (S.role === "corp"){ toast("Corporate is view only.", true); throw new Error("view_only"); }
     const id = (crypto.randomUUID ? crypto.randomUUID() : "j" + uid() + uid());
     if (db){ mine.add(id); await guard(db.from("jobs").insert({ id, data, created_at: data.createdAt })); upsertLocal(Object.assign({ id }, data)); render(); return id; }
     mem.jobs.set(id, Object.assign({}, data)); memEmit(); return id;
   },
   async update(id, patch){
+    if (S.role === "corp"){ toast("Corporate is view only.", true); throw new Error("view_only"); }
     patch.updatedAt = Date.now();
     if (db){
       const cur = await freshRow("jobs", id, S.jobs.find(j => j.id === id) || {});
@@ -657,6 +663,7 @@ const api = {
     mem.jobs.set(id, Object.assign({}, mem.jobs.get(id), patch)); memEmit();
   },
   async remove(id){
+    if (S.role === "corp"){ toast("Corporate is view only.", true); throw new Error("view_only"); }
     if (db){ await guard(db.from("jobs").delete().eq("id", id)); S.jobs = S.jobs.filter(j => j.id !== id); render(); return; }
     mem.jobs.delete(id); memEmit();
   },
@@ -687,6 +694,36 @@ const api = {
    that reviews, settings and switches need. */
 S.amTok = LS.get("amTok", null);
 S.secrets = null;
+/* --- Corporate PIN (after sql/corporate-pin.sql is run): view all stores, change nothing. ---
+   The server hands a corporate device its own pass. That pass can't save settings, switches or codes:
+   every one of those server functions only accepts an area manager pass. */
+S.corpTok = LS.get("corpTok", null);
+const CP = { pin: "", loaded: false, missing: false, busy: false };
+async function corpLogin(pin){
+  const { data, error } = await db.rpc("ts_corp_login", { pin });
+  if (error) throw error;
+  if (!data) return false;
+  S.corpTok = data; LS.set("corpTok", data); setUnlock("*"); render(true); return true;
+}
+function corpSignedOut(){
+  S.corpTok = null; LS.set("corpTok", null);
+  if (S.role === "corp"){ S.unlock = null; LS.set("unlock", null); toast("Enter the corporate PIN again.", true); render(true); }
+}
+// Every 10 minutes: if the corporate PIN was changed or turned off, this device signs out.
+setInterval(async () => {
+  if (!db || S.role !== "corp" || !S.corpTok) return;
+  try{ const { data, error } = await db.rpc("ts_corp_ok", { tok: S.corpTok }); if (!error && data === false) corpSignedOut(); }catch(e){}
+}, 10 * MIN);
+// Setup (area manager): read the corporate PIN.
+async function corpPinLoad(){
+  if (!db || !S.secure || S.role !== "area" || !S.amTok || CP.busy) return;
+  try{
+    const { data, error } = await secureRpc("ts_corp_pin_get", { tok: S.amTok });
+    if (error){ CP.missing = /ts_corp_pin_get|schema cache|does not exist/i.test(error.message || ""); return; }
+    CP.missing = false; CP.pin = data || ""; CP.loaded = true;
+    if (S.view === "settings" && !typingNow()) renderMain();
+  }catch(e){}
+}
 // Calls a server function. If it says the area manager pass is missing or old, ask for the PIN again.
 async function secureRpc(fn, args){
   const r = await db.rpc(fn, args);
@@ -779,7 +816,7 @@ function reviewsSwitchPanel(){
 }
 const reviewFor = id => R.list.find(r => r.job_id === id);
 async function loadReviews(){
-  if (!reviewsFlag() || !S.role || S.role === "shop" || S.role === "finance") return;
+  if (!reviewsFlag() || !S.role || S.role === "shop" || S.role === "finance" || S.role === "corp") return;
   try{
     if (db){
       const cols = S.role === "area" ? "job_id,store,score,issues,comment,salesperson,created_at" : "job_id,store,score,created_at";
@@ -1115,7 +1152,7 @@ async function usedLoadFlags(){
 }
 async function usedLoad(){
   if (!db){ U.list = [...memUsed.values()].map(u => Object.assign({}, u)); U.loaded = true; return; }   // preview: detailers stay in U.detailers
-  const one = S.role !== "area" && S.store && S.store !== "*" ? S.store : null;
+  const one = !seesAll() && S.store && S.store !== "*" ? S.store : null;
   let q = db.from("used_units").select("id,store,data");
   if (one) q = q.in("store", [one, USED_SET]);
   const { data, error } = await q.gte("created_at", new Date(Date.now() - 95 * DAY).toISOString()).order("created_at", { ascending: false }).limit(one ? 3000 : 8000);
@@ -1155,12 +1192,14 @@ async function usedPurge(){
 }
 const usedApi = {
   async add(store, d){
+    if (S.role === "corp"){ toast("Corporate is view only.", true); throw new Error("view_only"); }
     const id = crypto.randomUUID ? crypto.randomUUID() : "u" + uid() + uid();
     if (db){ const { error } = await db.from("used_units").insert({ id, store, data: d, created_at: new Date(d.createdAt).toISOString() }); if (error) throw error; }
     else memUsed.set(id, Object.assign({}, d, { id, store }));
     U.list.unshift(Object.assign({}, d, { id, store }));
   },
   async update(u, patch){
+    if (S.role === "corp"){ toast("Corporate is view only.", true); throw new Error("view_only"); }
     const base = db ? await freshRow("used_units", u.id, u) : u;
     const next = mergeRow(base, Object.assign({}, patch, { updatedAt: Date.now() })); delete next.id; delete next.store;
     if (db){ const { error } = await db.from("used_units").update({ data: next, updated_at: new Date().toISOString() }).eq("id", u.id); if (error) throw error; }
@@ -1170,6 +1209,7 @@ const usedApi = {
     return row;
   },
   async remove(u){
+    if (S.role === "corp"){ toast("Corporate is view only.", true); throw new Error("view_only"); }
     if (db){ const { error } = await db.from("used_units").delete().eq("id", u.id); if (error) throw error; }
     else memUsed.delete(u.id);
     U.list = U.list.filter(x => x.id !== u.id);
@@ -1238,7 +1278,7 @@ async function usedTick(){
     await vsLoad();
     await usedLoadFlags();
     if (usedOn("*")){
-      if (!U.loaded || !U.rt || Date.now() - (U.lastLoad || 0) > 3 * MIN || U.scope !== (S.role === "area" ? "*" : S.store)){ await usedLoad(); U.scope = S.role === "area" ? "*" : S.store; }
+      if (!U.loaded || !U.rt || Date.now() - (U.lastLoad || 0) > 3 * MIN || U.scope !== (seesAll() ? "*" : S.store)){ await usedLoad(); U.scope = seesAll() ? "*" : S.store; }
       usedListen();
     }
   }catch(e){ console.warn("Used cars didn't load (board unaffected):", e); }
@@ -1257,7 +1297,7 @@ function usedListen(){
           else if (p.new && p.new.id){
             const r = p.new;
             if (r.store === USED_SET){ if (r.id.startsWith("detailers:")) U.detailers[r.id.slice(10)] = (r.data && r.data.names) || []; else if (r.id === "models") U.models = (r.data && r.data.models) || {}; }
-            else if (S.role === "area" || !S.store || S.store === "*" || r.store === S.store){
+            else if (seesAll() || !S.store || S.store === "*" || r.store === S.store){
               const row = Object.assign({}, r.data, { id: r.id, store: r.store }), i = U.list.findIndex(u => u.id === r.id);
               if (i >= 0) U.list[i] = row; else U.list.unshift(row);
             }
@@ -2310,10 +2350,10 @@ function renderShell(){
   if (!S.view || !tabs.includes(S.view)) S.view = tabs[0];
   const st = stores();
   let sel = "";
-  if (st.length && S.role !== "area" && S.store && S.store !== "*" && unlocked()){ sel = '<div style="font-weight:700">' + esc(storeName(S.store)) + '</div>'; }
-  else if (st.length && S.role === "area" && S.view !== "stores" && S.view !== "settings"){
+  if (st.length && !seesAll() && S.store && S.store !== "*" && unlocked()){ sel = '<div style="font-weight:700">' + esc(storeName(S.store)) + '</div>'; }
+  else if (st.length && seesAll() && S.view !== "stores" && S.view !== "settings"){
     sel = '<select class="store-select" data-action="store" aria-label="Store">' +
-      (S.role === "area" ? '<option value="*"' + (S.store === "*" ? " selected" : "") + '>All stores</option>' : "") +
+      (seesAll() ? '<option value="*"' + (S.store === "*" ? " selected" : "") + '>All stores</option>' : "") +
       st.map(s => '<option value="' + esc(s.id) + '"' + (s.id === S.store ? " selected" : "") + '>' + esc(s.name) + '</option>').join("") + '</select>';
   }
   top.innerHTML =
@@ -2331,7 +2371,11 @@ function renderMain(){
   if (!S.role) return m.innerHTML = viewRoles();
   if (!S.loaded){ m.dataset.view = "loading"; return m.innerHTML = '<div class="empty"><h3>Loading the board…</h3></div>'; }
   m.dataset.view = "gate";
-  if (S.role !== "area" && !S.me && S.role !== "shop" && !S.skipName) return m.innerHTML = viewName();
+  if (!seesAll() && !S.me && S.role !== "shop" && !S.skipName) return m.innerHTML = viewName();
+  if (S.role === "corp" && !unlocked()){
+    if (!S.secure || !db) return m.innerHTML = '<div class="empty"><h3>Corporate access isn’t set up yet</h3><p>Ask your area manager.</p></div>';
+    return m.innerHTML = viewCode();
+  }
   if (S.role === "area" && !unlocked()){
     if (S.config.masterPin || S.config.hasPin) return m.innerHTML = viewCode();
     if (S.secure){ areaLogin(""); return m.innerHTML = '<div class="empty"><h3>Loading…</h3></div>'; }   // no PIN set yet
@@ -2340,7 +2384,7 @@ function renderMain(){
   m.dataset.view = S.view || "";
   if (S.view === "settings"){ m.innerHTML = viewSettings(); return; }
   if (!stores().length) return m.innerHTML = viewNoStores();
-  if (S.role === "area"){
+  if (seesAll()){
     if (!S.store || (S.store !== "*" && !stores().some(s => s.id === S.store))){ S.store = "*"; LS.set("store", S.store); renderShell(); }
   } else if (!unlocked()){
     if (codesOn()){ m.dataset.view = "gate"; return m.innerHTML = viewCode(); }
@@ -2431,19 +2475,21 @@ window.addEventListener("resize", () => { clearTimeout(fitTimer); fitTimer = set
 function codesOn(){ return stores().some(s => s.code || s.hasCode); }
 function unlocked(){
   if (S.role === "area") return !!(S.unlock && S.unlock.role === "area") && (!S.secure || !!S.amTok);
+  if (S.role === "corp") return !!(S.unlock && S.unlock.role === "corp") && !!S.secure && !!S.corpTok;
   if (S.lock && stores().some(s => s.id === S.lock)){ S.store = S.lock; return true; }
   return false;
 }
 function setUnlock(store){
   S.store = store; LS.set("store", store);
   if (S.role === "area"){ S.unlock = { role: "area" }; LS.set("unlock", S.unlock); }
+  else if (S.role === "corp"){ S.unlock = { role: "corp" }; LS.set("unlock", S.unlock); }
   else { S.lock = store; LS.set("lock", store); }
 }
 function viewCode(){
-  const area = S.role === "area";
-  return '<form class="narrow panel form" data-form="code" autocomplete="off"><h2>' + (area ? "Enter the area manager PIN" : "Enter your store code") + '</h2>' +
-    '<p class="muted" style="margin:0">' + (area ? "This unlocks all stores on this device." : "Your manager can give you this code. It connects this device to your store only.") + '</p>' +
-    '<input class="input" name="code"' + (area ? ' type="password" autocomplete="off"' : "") + ' inputmode="numeric" pattern="[0-9]*" maxlength="6" autofocus aria-label="' + (area ? "Area manager PIN" : "Code") + '" style="font-size:30px;letter-spacing:.3em;text-align:center">' +
+  const corp = S.role === "corp", area = S.role === "area" || corp;
+  return '<form class="narrow panel form" data-form="code" autocomplete="off"><h2>' + (corp ? "Enter the corporate PIN" : area ? "Enter the area manager PIN" : "Enter your store code") + '</h2>' +
+    '<p class="muted" style="margin:0">' + (corp ? "View all stores on this device. View only." : area ? "This unlocks all stores on this device." : "Your manager can give you this code. It connects this device to your store only.") + '</p>' +
+    '<input class="input" name="code"' + (area ? ' type="password" autocomplete="off"' : "") + ' inputmode="numeric" pattern="[0-9]*" maxlength="6" autofocus aria-label="' + (corp ? "Corporate PIN" : area ? "Area manager PIN" : "Code") + '" style="font-size:30px;letter-spacing:.3em;text-align:center">' +
     '<div id="codeErr"></div><button class="btn primary big" type="submit">Unlock</button></form>';
 }
 let codeTries = 0, codeWaitUntil = 0;
@@ -2476,11 +2522,13 @@ async function tryCode(f){
     const btn = f.querySelector('button[type="submit"]'); if (btn) btn.disabled = true;
     try{
       if (S.role === "area"){ if (await areaLogin(v)) return; }
+      else if (S.role === "corp"){ if (await corpLogin(v)) return; }
       else { const { data, error } = await db.rpc("ts_store_login", { code: v }); if (error) throw error; ok = data && stores().some(x => x.id === data) ? data : null; }
     }catch(e){ err.innerHTML = '<div class="err-msg" role="alert">' + esc(codeMsg(e)) + '</div>'; return; }
     finally{ if (btn) btn.disabled = false; }
   }
   else if (S.role === "area") ok = (v && v === String(S.config.masterPin)) ? "*" : null;
+  else if (S.role === "corp") ok = null;
   else {
     const hit = stores().find(s => s.code && v === String(s.code));
     ok = hit ? hit.id : null;
@@ -2489,7 +2537,7 @@ async function tryCode(f){
   codeTries = 0; setUnlock(ok); render(true);
 }
 function newCode(used){ let c; do { c = String(Math.floor(1000 + Math.random() * 9000)); } while (used.includes(c)); return c; }
-function allCodes(){ return stores().flatMap(s => [s.code]).concat([S.config.masterPin]).filter(Boolean).map(String); }
+function allCodes(){ return stores().flatMap(s => [s.code]).concat([S.config.masterPin, CP.pin]).filter(Boolean).map(String); }
 function viewRoles(){
   return '<div class="narrow">' +
     (S.me ? '<form class="panel form" data-form="rename" autocomplete="off" style="margin-bottom:20px"><label class="field" style="margin:0"><span>Your name on this device</span><input class="input" name="me" value="' + esc(S.me) + '" autocomplete="name" maxlength="60"></label><div class="row"><button class="btn primary" type="submit">Save name</button></div><div id="renameMsg"></div></form>' : "") +
@@ -2804,7 +2852,7 @@ function viewStore(){
   const now = Date.now(), area = S.role === "area" && !S.vsPreview;
   const multi = S.store === "*", title = multi ? "All stores" : storeName(S.store);
   // area managers always see every tile; the dealership sees what Setup allows
-  const v = area ? Object.fromEntries(VS_SECTIONS.map(([k]) => [k, true])) : vsPrefs(S.store);
+  const v = (area || (S.role === "corp" && !S.vsPreview)) ? Object.fromEntries(VS_SECTIONS.map(([k]) => [k, true])) : vsPrefs(S.store);
   // live jobs win over the history copy
   const seen = new Set(), all = [];
   byStore(S.store).forEach(j => { seen.add(j.id); all.push(j); });
@@ -3343,6 +3391,14 @@ document.addEventListener("click", async e => {
 });
 
 /* --- Setup --- */
+function corpPinField(){
+  try{
+    if (S.role !== "area" || !S.secure) return "";
+    if (!CP.loaded && !CP.missing){ setTimeout(corpPinLoad, 0); return '<p class="muted" style="margin:14px 0 0">Corporate PIN: loading…</p>'; }
+    if (CP.missing) return '<div class="warn-box" style="margin-top:14px">Corporate PIN: run sql/corporate-pin.sql in Supabase first.</div>';
+    return '<label class="field" style="margin-top:14px"><span>Corporate PIN (4–6 digits) · view all stores, can’t change anything. Leave blank to turn off.</span><span class="row" style="flex-wrap:nowrap;gap:8px"><input class="input" type="password" autocomplete="off" style="max-width:200px" inputmode="numeric" pattern="[0-9]*" maxlength="6" value="' + esc(CP.pin) + '" data-action="corp-pin"' + (CP.busy ? " disabled" : "") + '><button class="btn" type="button" data-pinpeek="1">Show</button></span></label>';
+  }catch(e){ return ""; }
+}
 function viewSettings(){
   const st = stores();
   return '<div class="narrow settings"><h2>Setup</h2>' +
@@ -3352,7 +3408,7 @@ function viewSettings(){
     '<div class="panel"><h3 style="font-size:22px">Access codes</h3><p class="muted">Each device gets locked to one store with that store’s code. Only the PIN below unlocks all stores.</p>' +
       (!S.config.masterPin && !S.config.hasPin ? '<div class="warn-box" style="margin-bottom:10px">Set an area manager PIN now. Until you do, anyone can choose Area manager.</div>' : "") +
       (st.some(s => !s.code && !(S.secure && !S.secrets && s.hasCode)) ? '<div class="row" style="margin-bottom:10px"><span class="muted">Some stores are missing codes.</span><button class="btn" data-action="gen-codes">Fill in missing codes</button></div>' : "") +
-      '<label class="field"><span>Area manager PIN (4–6 digits)</span><span class="row" style="flex-wrap:nowrap;gap:8px"><input class="input" type="password" autocomplete="off" style="max-width:200px" inputmode="numeric" pattern="[0-9]*" maxlength="6" value="' + esc(S.config.masterPin) + '" data-action="master-pin"><button class="btn" type="button" data-pinpeek="1">Show</button></span></label></div>' +
+      '<label class="field"><span>Area manager PIN (4–6 digits)</span><span class="row" style="flex-wrap:nowrap;gap:8px"><input class="input" type="password" autocomplete="off" style="max-width:200px" inputmode="numeric" pattern="[0-9]*" maxlength="6" value="' + esc(S.config.masterPin) + '" data-action="master-pin"><button class="btn" type="button" data-pinpeek="1">Show</button></span></label>' + corpPinField() + '</div>' +
     '<div class="panel"><h3 style="font-size:22px">Protection products</h3><p class="muted">What finance and sales can pick from.</p><div class="chips" style="margin:10px 0">' +
       products().map(p => '<span class="pill" style="font-size:15px;padding:6px 6px 6px 12px">' + esc(p) + ' <button class="x" style="width:28px;height:28px;font-size:16px" data-action="del-prod" data-p="' + esc(p) + '" aria-label="Remove ' + esc(p) + '">×</button></span>').join("") +
       '</div><form class="set-item" data-form="add-prod"><input class="input" name="label" placeholder="Add a product" required><button class="btn primary" type="submit">Add</button></form></div>' +
@@ -3512,7 +3568,7 @@ document.addEventListener("click", async e => {
     case "release-start": S.releasing = true; render(true); break;
     case "release-cancel": S.releasing = false; render(true); break;
     case "pick-role": S.role = t.dataset.role; LS.set("role", S.role); S.view = null; S.skipName = false; render(true); break;
-    case "switch-role": S.role = null; S.unlock = null; LS.set("unlock", null); S.amTok = null; LS.set("amTok", null); S.secrets = null; S.releasing = false; LS.set("role", null); S.tv = false; render(true); break;
+    case "switch-role": S.role = null; S.unlock = null; LS.set("unlock", null); S.amTok = null; LS.set("amTok", null); S.corpTok = null; LS.set("corpTok", null); S.secrets = null; S.releasing = false; LS.set("role", null); S.tv = false; render(true); break;
     case "pick-store": setUnlock(t.dataset.store); render(true); break;
     case "tab": if (S.vsPreview){ S.vsPreview = null; if (S.vsBack) S.store = S.vsBack; } S.view = t.dataset.tab; S.addDone = null; render(true); window.scrollTo(0,0); break;
     case "filter": S.filter = t.dataset.f; render(true); break;
@@ -3592,6 +3648,19 @@ document.addEventListener("change", async e => {
     const name = t.value.trim(); if (!name) return;
     await api.saveConfig(Object.assign({}, S.config, { stores: stores().map(s => s.id === t.dataset.id ? Object.assign({}, s, { name }) : s) })).catch(()=>{});
     toast("Store renamed");
+  }
+  if (t.dataset.action === "corp-pin"){
+    if (S.role !== "area" || CP.busy) return;
+    const v = t.value.trim();
+    if (v && !/^\d{4,6}$/.test(v)){ toast("Codes need to be 4 to 6 digits.", true); render(true); return; }
+    if (v && v !== CP.pin && allCodes().includes(v)){ toast("That code is already used. Every code has to be different.", true); render(true); return; }
+    CP.busy = true;
+    try{
+      const { error } = await secureRpc("ts_corp_pin_set", { tok: S.amTok, pin: v });
+      if (error) throw error;
+      CP.pin = v; toast(v ? "Corporate PIN saved" : "Corporate PIN turned off");
+    }catch(err){ toast(/dup_code/.test((err && err.message) || "") ? "That code is already used. Every code has to be different." : "Couldn't save the corporate PIN. Nothing was changed.", true); }
+    CP.busy = false; render(true); return;
   }
   if (t.dataset.action === "store-code" || t.dataset.action === "master-pin"){
     const v = t.value.trim();
@@ -3685,7 +3754,7 @@ function readCfg(d){
 }
 async function loadAll(){
   // A store-locked device (sales, finance, shop TV) only downloads its own store; area managers get every store.
-  const one = S.role !== "area" && S.store && S.store !== "*" ? S.store : null;
+  const one = !seesAll() && S.store && S.store !== "*" ? S.store : null;
   const scope = q => one ? q.eq("data->>store", one) : q;
   const [c, jr, op] = await Promise.all([
     db.from("config").select("data").eq("id", "settings").maybeSingle(),
