@@ -583,9 +583,20 @@ if (!S.lock && S.unlock && S.unlock.role !== "area" && S.unlock.store){ S.lock =
 const boot = Date.now();
 try{ if (sessionStorage.getItem("tvAgain") === "1"){ sessionStorage.removeItem("tvAgain"); S.tv = true; S.tvAgain = true; } }catch(e){}
 const products = () => (S.config.products && S.config.products.length) ? S.config.products : DEFAULT_PRODUCTS;
-const stores = () => S.config.stores || [];
+const CS = { flags: {}, ok: false, saving: false };
+function corpOk(id){ return S.role !== "corp" || (CS.ok && CS.flags[id] === true); }
+async function corpFlagsLoad(){
+  if (!db) return;
+  try{
+    const { data, error } = await db.from("feature_flags").select("key,enabled").like("key", "corp:%");
+    if (error) throw error;
+    const f = {}; (data || []).forEach(r => { f[r.key.slice(5)] = !!r.enabled; });
+    CS.flags = f; CS.ok = true;
+  }catch(e){ CS.flags = {}; CS.ok = false; }
+}
+const stores = () => (S.config.stores || []).filter(s => corpOk(s.id));
 const storeName = id => (stores().find(s => s.id === id) || {}).name || "Unknown store";
-const byStore = (id) => S.jobs.filter(j => id === "*" || j.store === id);
+const byStore = (id) => S.jobs.filter(j => (id === "*" || j.store === id) && corpOk(j.store));
 const activeJobs = id => byStore(id).filter(j => j.status !== "delivered");
 
 function urgency(j, now){
@@ -703,7 +714,7 @@ async function corpLogin(pin){
   const { data, error } = await db.rpc("ts_corp_login", { pin });
   if (error) throw error;
   if (!data) return false;
-  S.corpTok = data; LS.set("corpTok", data); setUnlock("*"); render(true); return true;
+  S.corpTok = data; LS.set("corpTok", data); await corpFlagsLoad(); setUnlock("*"); render(true); return true;
 }
 function corpSignedOut(){
   S.corpTok = null; LS.set("corpTok", null);
@@ -1089,7 +1100,7 @@ const usedKeep = u => u.stage !== "done" || (u.reclean ? isToday(u.doneAt) : (u.
 // Used cars that count toward used numbers (reclean-for-lot cars never do; retired loaners have their own)
 const usedReal = l => l.filter(u => !u.reclean && !u.loaner);
 const loanerReal = l => l.filter(isLoaner);
-const usedFor = id => U.list.filter(u => (id === "*" ? usedOn(u.store) : u.store === id) && usedKeep(u));
+const usedFor = id => U.list.filter(u => (id === "*" ? usedOn(u.store) : u.store === id) && usedKeep(u) && corpOk(u.store));
 const usedVeh = u => [u.year, u.make, u.model].filter(Boolean).join(" ") || "Used vehicle";
 const usedId = u => u.stock ? "#" + u.stock : (u.vin ? "VIN " + u.vin.slice(-8) : "");
 // Timer runs from when the car is added until Detail & photos done. Green under 24h, yellow 24–48h, red past 48h.
@@ -2376,6 +2387,7 @@ function renderMain(){
     if (!S.secure || !db) return m.innerHTML = '<div class="empty"><h3>Corporate access isn’t set up yet</h3><p>Ask your area manager.</p></div>';
     return m.innerHTML = viewCode();
   }
+  if (S.role === "corp" && S.loaded && !stores().length) return m.innerHTML = '<div class="empty"><h3>No stores to show yet</h3><p>Ask your area manager to share stores with corporate.</p></div>';
   if (S.role === "area" && !unlocked()){
     if (S.config.masterPin || S.config.hasPin) return m.innerHTML = viewCode();
     if (S.secure){ areaLogin(""); return m.innerHTML = '<div class="empty"><h3>Loading…</h3></div>'; }   // no PIN set yet
@@ -2784,7 +2796,7 @@ async function vsHistory(){
     let q = db.from("jobs").select("id,data").gte("created_at", Date.now() - 95 * DAY).order("created_at", { ascending: false }).limit(6000);
     if (key !== "*") q = q.eq("data->>store", key);
     const { data, error } = await q; if (error) throw error;
-    VH.jobs = data.map(r => Object.assign({ id: r.id }, r.data)); VH.key = key; VH.at = Date.now();
+    VH.jobs = data.map(r => Object.assign({ id: r.id }, r.data)).filter(j => corpOk(j.store)); VH.key = key; VH.at = Date.now();
     if (S.view === "view") renderMain();
   }catch(e){ console.warn("View store history:", e); VH.at = Date.now(); VH.key = key; }
   VH.busy = false;
@@ -3396,9 +3408,30 @@ function corpPinField(){
     if (S.role !== "area" || !S.secure) return "";
     if (!CP.loaded && !CP.missing){ setTimeout(corpPinLoad, 0); return '<p class="muted" style="margin:14px 0 0">Corporate PIN: loading…</p>'; }
     if (CP.missing) return '<div class="warn-box" style="margin-top:14px">Corporate PIN: run sql/corporate-pin.sql in Supabase first.</div>';
-    return '<label class="field" style="margin-top:14px"><span>Corporate PIN (4–6 digits) · view all stores, can’t change anything. Leave blank to turn off.</span><span class="row" style="flex-wrap:nowrap;gap:8px"><input class="input" type="password" autocomplete="off" style="max-width:200px" inputmode="numeric" pattern="[0-9]*" maxlength="6" value="' + esc(CP.pin) + '" data-action="corp-pin"' + (CP.busy ? " disabled" : "") + '><button class="btn" type="button" data-pinpeek="1">Show</button></span></label>';
+    return '<label class="field" style="margin-top:14px"><span>Corporate PIN (4–6 digits) · view all stores, can’t change anything. Leave blank to turn off.</span><span class="row" style="flex-wrap:nowrap;gap:8px"><input class="input" type="password" autocomplete="off" style="max-width:200px" inputmode="numeric" pattern="[0-9]*" maxlength="6" value="' + esc(CP.pin) + '" data-action="corp-pin"' + (CP.busy ? " disabled" : "") + '><button class="btn" type="button" data-pinpeek="1">Show</button></span></label>' + corpStoresList();
   }catch(e){ return ""; }
 }
+function corpStoresList(){
+  try{
+    if (!CS.ok) return '<div class="warn-box" style="margin-top:10px">Can’t load which stores corporate sees right now.</div>';
+    const dis = CS.saving ? " disabled" : "";
+    return '<p class="muted" style="margin:14px 0 6px">Stores corporate can see (new stores start hidden):</p><div class="set-list">' + stores().map(s => {
+      const on = CS.flags[s.id] === true;
+      return '<div class="set-item"><span style="flex:1;font-weight:600">' + esc(s.name) + '</span>' +
+        '<span style="width:64px;font-weight:700;color:' + (on ? "var(--ok)" : "var(--muted)") + '">' + (on ? "SHOWN" : "HIDDEN") + '</span>' +
+        '<button class="btn' + (on ? "" : " primary") + '" style="width:110px" data-action="cs-flag" data-id="' + esc(s.id) + '"' + dis + '>' + (on ? "Hide" : "Show") + '</button></div>';
+    }).join("") + '</div>';
+  }catch(e){ return ""; }
+}
+document.addEventListener("click", async e => {
+  const t = e.target.closest && e.target.closest('[data-action="cs-flag"]');
+  if (!t || S.role !== "area" || CS.saving) return;
+  const id = t.dataset.id, next = CS.flags[id] !== true;
+  CS.saving = true; t.disabled = true;
+  try{ await flagsSave([{ key: "corp:" + id, enabled: next }]); CS.flags[id] = next; toast(storeName(id) + (next ? " shown to" : " hidden from") + " corporate"); }
+  catch(err){ toast("Couldn't change it. Nothing was changed. Try again.", true); }
+  CS.saving = false; render(true);
+});
 function viewSettings(){
   const st = stores();
   return '<div class="narrow settings"><h2>Setup</h2>' +
@@ -3765,6 +3798,7 @@ async function loadAll(){
   if (c.error || jr.error) throw (c.error || jr.error);
   const before = new Set(S.jobs.map(j => j.id)), first = !S.loaded;
   readCfg(c.data && c.data.data);
+  await corpFlagsLoad();
   if (S.secure && S.role === "area" && S.amTok && !S.secrets) await loadSecrets().catch(() => {});
   const byId = new Map();
   jr.data.concat(op.error ? [] : op.data).forEach(r => byId.set(r.id, Object.assign({ id: r.id }, r.data)));
