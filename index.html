@@ -581,6 +581,7 @@ if (S.role === "manager"){ S.role = "sales"; LS.set("role", "sales"); if (S.unlo
 if (S.role && !ROLES[S.role]){ S.role = null; LS.set("role", null); }
 if (!S.lock && S.unlock && S.unlock.role !== "area" && S.unlock.store){ S.lock = S.unlock.store; LS.set("lock", S.lock); }
 const boot = Date.now();
+try{ const mv = sessionStorage.getItem("movedTo"); if (mv){ sessionStorage.removeItem("movedTo"); setTimeout(() => { if (typeof toast === "function") toast("This device is now at " + mv + ". Pick your role to continue."); }, 600); } }catch(e){}
 try{ if (sessionStorage.getItem("tvAgain") === "1"){ sessionStorage.removeItem("tvAgain"); S.tv = true; S.tvAgain = true; } }catch(e){}
 const products = () => (S.config.products && S.config.products.length) ? S.config.products : DEFAULT_PRODUCTS;
 const CS = { flags: {}, ok: false, saving: false };
@@ -2555,9 +2556,10 @@ function viewRoles(){
     (S.me ? '<form class="panel form" data-form="rename" autocomplete="off" style="margin-bottom:20px"><label class="field" style="margin:0"><span>Your name on this device</span><input class="input" name="me" value="' + esc(S.me) + '" autocomplete="name" maxlength="60"></label><div class="row"><button class="btn primary" type="submit">Save name</button></div><div id="renameMsg"></div></form>' : "") +
     '<h2>Who’s using this device?</h2><p class="muted">Pick once. This device will remember it, and you can change it any time from the top right.</p><div class="role-grid">' +
     Object.entries(ROLES).map(([k, r]) => '<button class="role-card" data-action="pick-role" data-role="' + k + '"><b>' + r.label + '</b><span>' + r.desc + '</span></button>').join("") + '</div>' +
-    (S.lock ? '<div class="panel" style="margin-top:20px"><p style="margin:0 0 10px"><b>This device is locked to ' + esc(stores().some(s => s.id === S.lock) ? storeName(S.lock) : "its store") + '.</b> Only an area manager can move it to a different store.</p>' +
-      (S.releasing ? '<form class="form" data-form="release" autocomplete="off"><input class="input" name="code" type="password" autocomplete="off" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="Area manager PIN" aria-label="Area manager PIN" autofocus><div id="codeErr"></div><div class="row"><button class="btn primary" type="submit">Unlock store</button><button class="btn" type="button" data-action="release-cancel">Cancel</button></div></form>'
-        : '<button class="btn" data-action="release-start">Change store (area manager)</button>') + '</div>' : "") + '</div>';
+    (S.lock ? '<div class="panel" style="margin-top:20px"><p style="margin:0 0 10px"><b>This device is locked to ' + esc(stores().some(s => s.id === S.lock) ? storeName(S.lock) : "its store") + '.</b> Moved dealerships? Tap below and enter your new store’s code.</p>' +
+      (S.moving ? '<form class="form" data-form="move-store" autocomplete="off"><p class="muted" style="margin:0 0 8px">Moved to a different dealership? Enter your <b>new</b> store’s code. Your manager there can give it to you.</p><input class="input" name="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="New store code" aria-label="New store code" autofocus><div id="codeErr"></div><div class="row"><button class="btn primary" type="submit">Move to new store</button><button class="btn" type="button" data-action="move-cancel">Cancel</button></div></form>'
+      : S.releasing ? '<form class="form" data-form="release" autocomplete="off"><input class="input" name="code" type="password" autocomplete="off" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="Area manager PIN" aria-label="Area manager PIN" autofocus><div id="codeErr"></div><div class="row"><button class="btn primary" type="submit">Unlock store</button><button class="btn" type="button" data-action="release-cancel">Cancel</button></div></form>'
+        : '<div class="row"><button class="btn primary" data-action="move-start">I moved to a new store</button><button class="btn" data-action="release-start">Change store (area manager)</button></div>') + '</div>' : "") + '</div>';
 }
 function viewName(){
   return '<form class="narrow panel form" data-form="name"><h2>What’s your name?</h2><p class="muted" style="margin:0">It shows on the units you add so the shop knows who to ask.</p>' +
@@ -3598,8 +3600,10 @@ document.addEventListener("click", async e => {
   if (t.tagName === "SELECT" || t.tagName === "INPUT") return;
   const job = id => S.jobs.find(j => j.id === (id || t.dataset.id || (S.sheet && S.sheet.id)));
   switch (a){
-    case "release-start": S.releasing = true; render(true); break;
+    case "release-start": S.releasing = true; S.moving = false; render(true); break;
     case "release-cancel": S.releasing = false; render(true); break;
+    case "move-start": S.moving = true; S.releasing = false; render(true); break;
+    case "move-cancel": S.moving = false; render(true); break;
     case "pick-role": S.role = t.dataset.role; LS.set("role", S.role); S.view = null; S.skipName = false; render(true); break;
     case "switch-role": S.role = null; S.unlock = null; LS.set("unlock", null); S.amTok = null; LS.set("amTok", null); S.corpTok = null; LS.set("corpTok", null); S.secrets = null; S.releasing = false; LS.set("role", null); S.tv = false; render(true); break;
     case "pick-store": setUnlock(t.dataset.store); render(true); break;
@@ -3724,6 +3728,24 @@ document.addEventListener("submit", async e => {
     } else pinOk = !!(S.config.masterPin && v === String(S.config.masterPin));
     if (pinOk){ S.lock = null; LS.set("lock", null); S.releasing = false; toast("Store unlocked. Pick a role, then enter the new store’s code."); render(true); }
     else { codeTries++; if (codeTries >= 5){ codeTries = 0; codeWaitUntil = Date.now() + 60000; } $("#codeErr").innerHTML = '<div class="err-msg" role="alert">That PIN didn’t match.</div>'; f.code.value = ""; }
+    return;
+  }
+  if (kind === "move-store"){   // salesperson moved dealerships: the new store's code moves this device (same check as first sign-in)
+    const v = String(f.code.value || "").trim(), err = $("#codeErr");
+    if (Date.now() < codeWaitUntil){ err.innerHTML = '<div class="err-msg">Too many tries. Wait a minute and try again.</div>'; return; }
+    let ok = null;
+    const btn = f.querySelector('button[type="submit"]'); if (btn) btn.disabled = true;
+    try{
+      if (S.secure && db){ const { data, error } = await db.rpc("ts_store_login", { code: v }); if (error) throw error; ok = data && stores().some(x => x.id === data) ? data : null; }
+      else { const hit = stores().find(s => s.code && v === String(s.code)); ok = hit ? hit.id : null; }
+    }catch(e2){ err.innerHTML = '<div class="err-msg" role="alert">' + esc(codeMsg(e2)) + '</div>'; if (btn) btn.disabled = false; return; }
+    if (btn) btn.disabled = false;
+    if (!ok){ codeTries++; if (codeTries >= 5){ codeTries = 0; codeWaitUntil = Date.now() + 60000; } err.innerHTML = '<div class="err-msg" role="alert">That code didn’t match. Check with your new manager.</div>'; f.code.value = ""; f.code.focus(); return; }
+    codeTries = 0;
+    if (ok === S.lock){ err.innerHTML = '<div class="err-msg" role="alert">This device is already at ' + esc(storeName(ok)) + '.</div>'; return; }
+    S.lock = ok; LS.set("lock", ok); S.store = ok; LS.set("store", ok); S.moving = false;
+    try{ sessionStorage.setItem("movedTo", storeName(ok)); }catch(e3){}
+    location.reload();   // fresh start so only the new store's cars load
     return;
   }
   if (kind === "name"){ const v = f.me.value.trim(); if (!v) return; S.me = v; LS.set("me", v); render(true); return; }
