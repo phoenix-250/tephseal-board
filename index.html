@@ -492,6 +492,25 @@ main[data-view="view"]{ max-width:1800px; }
 .dp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:8px;margin-bottom:10px}
 .dp-th{aspect-ratio:1;border:1px solid var(--line,#ddd);border-radius:10px;overflow:hidden;padding:0;background:var(--panel,#f4f4f4);cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:12px}
 .dp-th img{width:100%;height:100%;object-fit:cover;display:block}
+/* Finance paperwork */
+.flag.fd-need{ background:var(--bad); color:#fff; } .flag.fd-add{ background:#0E7C86; color:#fff; } .flag.fd-paper{ background:var(--warn); color:#1a1300; } .flag.fd-ok{ background:var(--ok); color:#fff; }
+.card.fd-addon{ background:#0E7C86 !important; color:#fff !important; box-shadow:0 0 0 3px #FFC83D; } .card.fd-addon::before{ background:#FFC83D !important; } .card.fd-addon *{ color:#fff !important; }
+.job-row.fd-addon{ box-shadow:inset 0 0 0 2px #0E7C86; } .job-row.fd-addon .bar{ background:#0E7C86 !important; }
+.fd-line{ font-family:var(--cond); font-weight:800; font-size:clamp(16px,1.4vw,24px); margin-top:6px; letter-spacing:.3px; color:#FFC83D; }
+.fd-line.need{ color:var(--shop-bad,#ff5a4f); } .card.fd-addon .fd-line.need{ color:#FFE08A !important; }
+.fd-banner{ background:#0E7C86; color:#fff; border-radius:10px; padding:10px 12px; font-weight:600; margin-bottom:10px; }
+.fd-warn{ border:2px solid var(--bad); background:color-mix(in srgb,var(--bad) 8%,var(--surface)); border-radius:10px; padding:10px 12px; }
+.fd-list{ display:grid; gap:8px; margin-bottom:8px; }
+.fd-doc{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:var(--surface); }
+.fd-over{ display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; margin:8px 0; padding:10px; border:1px dashed var(--line); border-radius:10px; } .fd-over .field{ flex:1; min-width:180px; }
+.fd-pages{ margin-top:10px; display:grid; gap:10px; max-height:60vh; overflow:auto; background:#e9edf2; padding:8px; border-radius:10px; }
+.fd-page{ width:100%; height:auto; background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.2); }
+.fd-pad{ width:100%; height:auto; aspect-ratio:900/260; background:#fff; border:2px dashed var(--line); border-radius:10px; touch-action:none; }
+.fd-modal{ z-index:60; }
+.fd-search{ display:grid; gap:10px; } .fd-search #fdQ{ font-size:18px; }
+.fd-filters{ display:flex; gap:8px; flex-wrap:wrap; } .fd-filters select{ width:auto; min-width:150px; flex:1; }
+.fd-results{ display:grid; gap:10px; } .fd-res{ padding:14px 16px; } .fd-res-head{ display:flex; gap:6px; align-items:baseline; flex-wrap:wrap; font-size:17px; }
+.fd-inv-line{ display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; align-items:center; }
 </style>
 </head>
 <body>
@@ -555,12 +574,12 @@ const ROLES = {
   area:    { label:"Area manager",  desc:"All stores at a glance, plus setup.",               tabs:["stores","board","view","queue","add","settings"] },
   corp:    { label:"Corporate",     desc:"View all stores.", tabs:["stores","board","view","queue"] }
 };
-const TAB_LABEL = { add:"Add unit", queue:"Queue", board:"Shop board", stores:"All stores", settings:"Setup", used:"Used cars", view:"View store" };
+const TAB_LABEL = { add:"Add unit", queue:"Queue", board:"Shop board", stores:"All stores", settings:"Setup", used:"Used cars", view:"View store", docs:"Paperwork" };
 const FORM_VIEWS = new Set(["add","settings"]);
 const perms = r => ({
   status:  ["shop","area"].includes(r),   // detail steps: shop + area manager only
   deliver: ["sales","shop","area"].includes(r),
-  products:["finance","sales","area"].includes(r),
+  products:["finance","area"].includes(r) || (r === "sales" && !(typeof fdOn === "function" && fdOn(S.store))),   // finance paperwork ON: only finance adds products
   edit:    ["sales","area"].includes(r),
   del:     ["sales","area"].includes(r),
   add:     r !== "shop" && r !== "corp"
@@ -1096,7 +1115,12 @@ function loanerOn(store){
 const isLoaner = u => !!(u && u.loaner && !u.reclean);
 const usedPerm = r => ({ add: ["sales","shop","area"].includes(r), move: ["shop","area"].includes(r), del: ["sales","shop","area"].includes(r) });
 function usedTab(){ return uSafe(() => !!S.role && usedPerm(S.role).add && !!S.store && usedOn(S.store), false); }
-function tabsFor(role){ const t = ROLES[role].tabs; return usedTab() && !t.includes("add") ? t.concat(["add"]) : t; }
+function tabsFor(role){
+  let t = ROLES[role].tabs; t = usedTab() && !t.includes("add") ? t.concat(["add"]) : t;
+  // Finance paperwork search: area managers + corporate + finance (own store), only when a store they can see has it ON.
+  if ((role === "area" || role === "corp" || role === "finance") && typeof fdHasDocsTab === "function" && fdHasDocsTab()){ t = t.slice(); t.splice(t.indexOf("settings") > -1 ? t.indexOf("settings") : t.length, 0, "docs"); }
+  return t;
+}
 const usedKeep = u => u.stage !== "done" || (u.reclean ? isToday(u.doneAt) : (u.doneAt || 0) > Date.now() - USED_KEEP);
 // Used cars that count toward used numbers (reclean-for-lot cars never do; retired loaners have their own)
 const usedReal = l => l.filter(u => !u.reclean && !u.loaner);
@@ -2363,7 +2387,7 @@ function renderShell(){
   const st = stores();
   let sel = "";
   if (st.length && !seesAll() && S.store && S.store !== "*" && unlocked()){ sel = '<div style="font-weight:700">' + esc(storeName(S.store)) + '</div>'; }
-  else if (st.length && seesAll() && S.view !== "stores" && S.view !== "settings"){
+  else if (st.length && seesAll() && S.view !== "stores" && S.view !== "settings" && S.view !== "docs"){
     sel = '<select class="store-select" data-action="store" aria-label="Store">' +
       (seesAll() ? '<option value="*"' + (S.store === "*" ? " selected" : "") + '>All stores</option>' : "") +
       st.map(s => '<option value="' + esc(s.id) + '"' + (s.id === S.store ? " selected" : "") + '>' + esc(s.name) + '</option>').join("") + '</select>';
@@ -2404,7 +2428,8 @@ function renderMain(){
     if (stores().length === 1){ S.store = stores()[0].id; LS.set("store", S.store); setUnlock(S.store); renderShell(); }
     else { m.dataset.view = "gate"; return m.innerHTML = viewPickStore(); }
   }
-  const v = { add:viewAdd, queue:viewQueue, board:viewBoard, stores:viewStores, settings:viewSettings, used:viewUsed, view:viewStore }[S.view];
+  if (typeof fdNeedFinGate === "function" && fdNeedFinGate()){ m.dataset.view = "gate"; return m.innerHTML = fdFinGate(); }
+  const v = { add:viewAdd, queue:viewQueue, board:viewBoard, stores:viewStores, settings:viewSettings, used:viewUsed, view:viewStore, docs:viewDocs }[S.view];
   m.innerHTML = v();
   if (S.view === "add") wireAdd();
   if (S.view === "board") fitTV();
@@ -2536,7 +2561,10 @@ async function tryCode(f){
     try{
       if (S.role === "area"){ if (await areaLogin(v)) return; }
       else if (S.role === "corp"){ if (await corpLogin(v)) return; }
-      else { const { data, error } = await db.rpc("ts_store_login", { code: v }); if (error) throw error; ok = data && stores().some(x => x.id === data) ? data : null; }
+      else {
+        if (S.role === "finance"){ const fs = await fdFinLogin(v); if (fs && stores().some(x => x.id === fs)) ok = fs; }
+        if (!ok){ const { data, error } = await db.rpc("ts_store_login", { code: v }); if (error) throw error; ok = data && stores().some(x => x.id === data) ? data : null; }
+      }
     }catch(e){ err.innerHTML = '<div class="err-msg" role="alert">' + esc(codeMsg(e)) + '</div>'; return; }
     finally{ if (btn) btn.disabled = false; }
   }
@@ -2644,8 +2672,8 @@ function viewAddSold(){
     '<div class="field"><span>Flags</span><div class="toggle-row">' +
       '<label class="chip-opt"><input type="checkbox" name="waiting"><span>Customer is here waiting</span></label>' +
 '</div></div>' +
-    '<div class="field"><span>Protection products sold <span class="muted" style="font-weight:400">(finance can add these later)</span></span><div class="chips">' +
-      products().map(p => '<label class="chip-opt"><input type="checkbox" name="prod" value="' + esc(p) + '"><span>' + esc(p) + '</span></label>').join("") + '</div></div>' +
+    (perms(S.role).products ? '<div class="field"><span>Protection products sold <span class="muted" style="font-weight:400">(finance can add these later)</span></span><div class="chips">' +
+      products().map(p => '<label class="chip-opt"><input type="checkbox" name="prod" value="' + esc(p) + '"><span>' + esc(p) + '</span></label>').join("") + '</div></div>' : "") +
     '<label class="field"><span>Notes for the shop</span><textarea class="input" name="notes" placeholder="Anything the detailers should know"></textarea></label>' +
     '<div id="addErr"></div>' +
     '<button class="btn primary big" type="submit" id="addSubmit">Send to Teph Seal</button></form>';
@@ -2700,35 +2728,43 @@ async function submitAdd(f){
 /* --- Queue --- */
 function viewQueue(){
   const now = Date.now(), all = byStore(S.store), p = perms(S.role);
+  const fa = j => fdAddon(j) && fdOn(j.store);   // finance add-on: delivered, but back on the board
   const groups = {
     active: all.filter(j => j.status === "queued" || j.status === "working"),
-    ready: all.filter(j => j.status === "ready"),
-    today: all.filter(j => j.status === "delivered" && isToday(j.deliveredAt)),
-    all: all.filter(j => j.status !== "delivered")
+    ready: all.filter(j => j.status === "ready" || fa(j)),
+    today: all.filter(j => j.status === "delivered" && isToday(j.deliveredAt) && !fa(j)),
+    all: all.filter(j => j.status !== "delivered" || fa(j))
   };
   const labels = { all:"Everything open", active:"In the shop", ready:"Ready for delivery", today:"Delivered today" };
+  // Finance at a store with finance paperwork ON: just two lists, With Teph Seal / Delivered (today).
+  const finSplit = S.role === "finance" && fdOn(S.store);
+  let fkeys = ["all","active","ready","today"];
+  if (finSplit){ labels.all = "With Teph Seal"; labels.today = "Delivered"; fkeys = ["all","today"]; if (S.filter !== "today") S.filter = "all"; }
   let list = groups[S.filter] || groups.all;
   list = S.filter === "today" ? list.slice().sort((a,b)=>b.deliveredAt-a.deliveredAt) : sortJobs(list);
   const title = S.store === "*" ? "All stores" : storeName(S.store);
   const rows = list.map(j => {
     const u = urgency(j, now);
     let act = "";
-    if (p.products && j.status !== "delivered") act = '<button class="btn' + (S.role === "finance" ? " primary" : "") + '" data-action="open" data-id="' + esc(j.id) + '" data-focus="products">' + (j.products && j.products.length ? "Products (" + j.products.length + ")" : "Add products") + '</button>';
-    const next = nextStep(j);
+    if (finSplit && fdPassKind() === "finance") act += '<button class="btn' + ((j.finPending || 0) > 0 ? "" : " primary") + '" data-action="open" data-id="' + esc(j.id) + '" data-focus="fd">' + ((j.finPending || 0) > 0 ? "PDF: needs signature" : fdDocsFor(j.id).length ? "PDF ✓ signed" : "Upload PDF") + '</button>';
+    if (p.products && (j.status !== "delivered" || fa(j))) act += '<button class="btn' + (S.role === "finance" ? " primary" : "") + '" data-action="open" data-id="' + esc(j.id) + '" data-focus="products">' + (j.products && j.products.length ? "Products (" + j.products.length + ")" : "Add products") + '</button>';
+    const next = fa(j) ? null : nextStep(j);
+    if (fa(j) && p.deliver && S.canWrite) act += '<button class="btn primary" data-action="fd-redeliver" data-id="' + esc(j.id) + '">Delivered</button>';
     if (next && S.canWrite) act += '<button class="btn primary" data-action="advance" data-id="' + esc(j.id) + '">' + next.label + '</button>';
     act += rateButton(j);
-    return '<div class="job-row u-' + u + (jobNoKeys(j) ? " u-nokeys" : "") + '"><div class="bar"></div>' +
+    return '<div class="job-row u-' + (fa(j) ? "ready fd-addon" : u) + (jobNoKeys(j) ? " u-nokeys" : "") + '"><div class="bar"></div>' +
       '<button class="job-main" data-action="open" data-id="' + esc(j.id) + '"><div class="job-title">' + esc(vehicle(j)) + (j.color ? ' <span class="muted" style="font-weight:500">' + esc(j.color) + '</span>' : "") + '</div>' +
       '<div class="job-meta"><span>#<b>' + esc(j.stock) + '</b></span><span>' + esc(j.salesperson) + '</span>' +
       (S.store === "*" ? '<span>' + esc(storeName(j.store)) + '</span>' : "") +
-      (j.status === "delivered" ? '<span>Delivered ' + esc(fmtTime(j.deliveredAt)) + '</span>' : '<span>Due <b' + (u === "bad" ? ' style="color:var(--bad)"' : "") + '>' + esc(dueText(j, now)) + '</b></span><span>' + (jobStopped(j) ? "Turn time " : "On board ") + esc(fmtDur(jobOnBoard(j, now))) + '</span>') +
+      (fa(j) ? '<span>Delivered ' + esc(fmtTime(j.deliveredAt)) + ' · no timer</span>' : j.status === "delivered" ? '<span>Delivered ' + esc(fmtTime(j.deliveredAt)) + '</span>' : '<span>Due <b' + (u === "bad" ? ' style="color:var(--bad)"' : "") + '>' + esc(dueText(j, now)) + '</b></span><span>' + (jobStopped(j) ? "Turn time " : "On board ") + esc(fmtDur(jobOnBoard(j, now))) + '</span>') +
       (jobNoKeys(j) ? '<span><b>NO KEYS · ' + esc(JOB_KEY_WHY[j.noKeys.why] || "Other") + ' · ' + esc(j.noKeys.name || "") + '</b></span>' : "") +
       '<span class="pill ' + j.status + '">' + STATUS[j.status] + '</span>' +
-      (j.rush ? '<span class="flag rush">Rush</span>' : "") + (j.waiting ? '<span class="flag wait">Customer waiting</span>' : "") + '</div></button>' +
+      (j.rush ? '<span class="flag rush">Rush</span>' : "") + (j.waiting ? '<span class="flag wait">Customer waiting</span>' : "") + fdBadge(j) +
+      (finSplit && fdInvFor(j.id).length ? '<span class="flag fd-ok">Invoice ✓</span>' : "") + '</div></button>' +
       '<div class="job-act">' + act + '</div></div>';
   }).join("");
   return '<div class="row"><h2>' + esc(title) + '</h2><span class="spacer"></span>' + (p.add && S.canWrite ? '<button class="btn primary" data-action="tab" data-tab="add">+ Add sold unit</button>' : "") + '</div>' +
-    '<div class="filters" role="group" aria-label="Filter">' + ["all","active","ready","today"].map(k => '<button class="filter" data-action="filter" data-f="' + k + '" aria-pressed="' + (S.filter === k) + '">' + labels[k] + ' (' + groups[k].length + ')</button>').join("") + '</div>' +
+    '<div class="filters" role="group" aria-label="Filter">' + fkeys.map(k => '<button class="filter" data-action="filter" data-f="' + k + '" aria-pressed="' + (S.filter === k) + '">' + labels[k] + ' (' + groups[k].length + ')</button>').join("") + '</div>' +
     (rows ? '<div class="list">' + rows + '</div>' : '<div class="empty panel"><h3>Nothing here</h3><p>' + (S.filter === "today" ? "No units delivered yet today." : "No units in this list right now.") + '</p></div>');
 }
 function nextStep(j){
@@ -3023,17 +3059,18 @@ function viewBoard(){
   const over = all.filter(j => urgency(j, now) === "bad").length;
   const title = S.store === "*" ? "All stores" : storeName(S.store);
   const card = j => {
-    const u = urgency(j, now), dueCls = u === "bad" ? "due-bad" : u === "warn" ? "due-warn" : "due-ok";
-    return '<button class="card u-' + u + (jobNoKeys(j) ? " nokeys" : "") + (S.newIds.has(j.id) ? " new" : "") + '" data-action="open" data-id="' + esc(j.id) + '">' +
+    const fa = fdAddon(j), u = fa ? "ready" : urgency(j, now), dueCls = u === "bad" ? "due-bad" : u === "warn" ? "due-warn" : "due-ok";
+    return '<button class="card u-' + u + (jobNoKeys(j) ? " nokeys" : "") + (fa ? " fd-addon" : "") + (S.newIds.has(j.id) ? " new" : "") + '" data-action="open" data-id="' + esc(j.id) + '">' +
       '<div class="card-top"><span class="stock">#' + esc(j.stock) + '</span>' +
       (S.store === "*" ? '<span class="store-tag">' + esc(storeName(j.store)) + '</span>' : "") +
       (j.rush ? '<span class="flag rush">Rush</span>' : "") + (j.waiting ? '<span class="flag wait">Customer waiting</span>' : "") + '</div>' +
       '<div class="veh">' + esc(vehicle(j)) + '</div>' + (j.color ? '<div class="vcolor">' + esc(j.color) + '</div>' : "") +
+      (fdAddon(j) && fdOn(j.store) ? '<div class="fd-line">FINANCE ADD-ON · sign + invoice</div>' : "") + (fdOn(j.store) && (j.finPending || 0) > 0 ? '<div class="fd-line need">NEEDS SIGNATURE' + (j.finPending > 1 ? " (" + j.finPending + ")" : "") + '</div>' : "") +
       (jobNoKeys(j) ? '<div class="nk-line">NO KEYS · ' + esc(JOB_KEY_WHY[j.noKeys.why] || "Other") + (j.noKeys.name ? ' · ' + esc(j.noKeys.name) : "") + '</div>' : "") +
       '<dl class="card-stats"><div><dt>Salesperson</dt><dd>' + esc(j.salesperson || "—") + '</dd></div>' +
-      (j.status === "ready" ? '<div><dt>Ready at ' + esc(fmtTime(j.readyAt)) + '</dt><dd class="' + (j.dueAt && j.readyAt > j.dueAt + MIN ? "due-bad" : "due-ok") + '">' + esc(dueText(j, now)) + '</dd></div>'
+      (fa ? '<div><dt>Delivered ' + esc(fmtTime(j.deliveredAt)) + '</dt><dd>No timer</dd></div>' : j.status === "ready" ? '<div><dt>Ready at ' + esc(fmtTime(j.readyAt)) + '</dt><dd class="' + (j.dueAt && j.readyAt > j.dueAt + MIN ? "due-bad" : "due-ok") + '">' + esc(dueText(j, now)) + '</dd></div>'
         : '<div><dt>Due ' + esc(fmtTime(j.dueAt)) + '</dt><dd class="' + dueCls + '">' + esc(dueText(j, now)) + '</dd></div>') +
-      '<div><dt>' + (jobStopped(j) ? "Turn time" : "On board") + '</dt><dd>' + esc(fmtDur(jobOnBoard(j, now))) + '</dd></div></dl>' +
+      (fa ? "" : '<div><dt>' + (jobStopped(j) ? "Turn time" : "On board") + '</dt><dd>' + esc(fmtDur(jobOnBoard(j, now))) + '</dd></div>') + '</dl>' +
       (j.products && j.products.length ? '<div class="prods">' + j.products.map(p => '<span class="prod">' + esc(p) + '</span>').join("") + '</div>' : "") +
       (j.notes ? '<div class="vcolor" style="margin-top:8px;font-size:16px">Note: ' + esc(j.notes) + '</div>' : "") +
       '</button>';
@@ -3047,7 +3084,7 @@ function viewBoard(){
     '<button class="btn" data-action="sound">' + (S.sound ? (audioOk() ? "🔔 Chime: ON" : "🔇 Chime: paused · tap to start") : "🔕 Chime: OFF · tap to turn on") + '</button>' +
     '<button class="btn" data-action="tv">' + (S.tv ? "Exit TV mode" : "TV mode") + '</button></div>' +
     '<div class="board-cols">' + cols.map(([k, l]) => {
-      const list = sortJobs(all.filter(j => j.status === k));
+      const list = sortJobs(all.filter(j => j.status === k)).concat(k === "ready" ? fdAddons(S.store) : []);   // finance add-ons: back in Ready, no timer
       return '<div><div class="col-head"><h3>' + l + '</h3><span class="count">' + list.length + '</span></div><div class="col">' +
         (list.length ? list.map(card).join("") : '<div class="col-empty">' + (k === "queued" ? "No sold units waiting." : "None right now.") + '</div>') + '</div></div>';
     }).join("") + '</div>';
@@ -3083,7 +3120,7 @@ function viewStores(){
     '<div class="totals"><div class="total"><b>' + tot.sold + '</b><span>Sold today</span></div><div class="total"><b>' + tot.act.length + '</b><span>On boards now</span></div>' +
     '<div class="total' + (tot.over.length ? " bad" : "") + '"><b>' + tot.over.length + '</b><span>Overdue</span></div><div class="total"><b>' + tot.ready + '</b><span>Ready for delivery</span></div>' +
     '<div class="total"><b>' + (tot.avg ? esc(fmtDur(tot.avg)) : "—") + '</b><span>Avg turn today</span></div>' + totalScoreTile() + '</div>' +
-    '<div class="store-grid">' + tiles + '</div>' + dpRecentPanel();
+    '<div class="store-grid">' + tiles + '</div>' + dpRecentPanel() + fdCatchPanel();
 }
 
 /* ============================================================
@@ -3404,6 +3441,723 @@ document.addEventListener("click", async e => {
   }catch(err){ console.warn("Damage photos:", err); toast("That didn’t work. Try again.", true); if (DP.view){ DP.view.confirmDel = false; dpViewer(); } }
 });
 
+/* ============================================================================
+   FINANCE PAPERWORK (sql/finance-docs.sql)
+   Finance uploads a PDF to a car -> the shop signs it on a phone -> Delivered is blocked until it's signed.
+   Detailers snap 1-2 invoice photos. Turned on per store (Setup). OFF = the board works exactly like today.
+   Everything here is wrapped so an error can never break the board.
+   ============================================================================ */
+const FD = { flags: {}, inum: {}, flagOk: false, setupOk: true, docs: [], inv: [], loaded: false, running: false, sig: "",
+  pass: LS.get("fdPass", null), busy: false, saving: false, img: {}, catchList: [], catchOk: false, ask: {}, paperAsk: {},
+  fcodes: null, fcodesMissing: false, modal: null, jobDocs: {}, jobBusy: {}, upMsg: "", pendInv: {}, usage: null,
+  s: { q: "", st: "*", days: 90, status: "", rows: [], total: 0, busy: false, ran: false, err: "" } };
+const fdSleep = ms => new Promise(r => setTimeout(r, ms));
+const fdUuid = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16); });
+// Errors that won't fix themselves by trying again.
+const FD_FINAL = /need_pass|too_old|two_max|not_pdf|bad_file|not_allowed|need_sig|no_car|dup_code|bad_code|bad_part|missing_part|too_many_tries|fd_pdf_ok|inv_img_ok|fd_sig_ok/;
+// Call the server, retrying up to 3 times on a bad connection. Returns data or throws.
+async function fdCall(fn, args, tries){
+  let last = null;
+  for (let i = 0; i < (tries || 3); i++){
+    try{
+      const { data, error } = await db.rpc(fn, args);
+      if (!error) return data;
+      last = error; if (FD_FINAL.test(error.message || "")) throw error;
+    }catch(e){ last = e; if (FD_FINAL.test((e && e.message) || "")) throw e; }
+    if (i < (tries || 3) - 1) await fdSleep(800 * (i + 1));
+  }
+  throw last || new Error("connection");
+}
+function fdSafe(fn, d){ try{ return fn(); }catch(e){ console.warn("Finance paperwork:", e); return d === undefined ? "" : d; } }
+function fdOn(store){ return fdSafe(() => FD.flagOk && FD.setupOk && (store === "*" ? stores().some(s => FD.flags[s.id] === true) : FD.flags[store] === true), false); }
+function fdInvNumReq(store){ return FD.inum[store] === true; }
+function fdTok(store){
+  if (S.role === "area") return S.amTok || null;
+  if (S.role === "corp") return S.corpTok || null;
+  return FD.pass && FD.pass.tok && (!store || store === "*" || FD.pass.store === store) ? FD.pass.tok : null;
+}
+function fdPassKind(){ return FD.pass && FD.pass.store === S.store ? FD.pass.kind : null; }
+function fdSetPass(p){ FD.pass = p; LS.set("fdPass", p); }
+const fdAddon = j => !!(j && j.finAddon && j.status === "delivered");
+function fdAddons(id){ return fdSafe(() => byStore(id).filter(j => fdAddon(j) && fdOn(j.store)), []); }
+function fdMerge(a, b){ const seen = {}; return a.concat(b).filter(x => seen[x.id] ? false : (seen[x.id] = true)); }
+function fdDocsFor(id){ return fdMerge(FD.docs.filter(d => d.job_id === id), (FD.jobDocs[id] || {}).docs || []); }
+function fdInvFor(id){ return fdMerge(FD.inv.filter(d => d.job_id === id), (FD.jobDocs[id] || {}).inv || []); }
+function fdFindDoc(id){
+  return FD.docs.find(d => d.id === id) || Object.values(FD.jobDocs).map(x => x.docs || []).flat().find(d => d.id === id) ||
+    FD.s.rows.map(r => (r.docs || []).map(d => Object.assign({ job_id: r.job_id, store: r.store }, d))).flat().find(d => d.id === id) || null;
+}
+// One car's paperwork (used for cars older than the 2-day list, and right after a change).
+async function fdLoadJob(id, store){
+  const tok = fdTok(store); if (!tok || !db) return;
+  try{ const data = await fdCall("ts_fd_job", { tok, job: id }, 2); FD.jobDocs[id] = { docs: (data && data.docs) || [], inv: (data && data.inv) || [], at: Date.now() }; }catch(e){}
+}
+async function fdRefresh(id, store){ await Promise.all([fdLoad(), id ? fdLoadJob(id, store) : null]); fdRedraw(true); }
+function fdCanUpload(){ return S.canWrite && (S.role === "area" || (S.role === "finance" && fdPassKind() === "finance")); }
+function fdCanSign(){ return S.canWrite && S.role !== "corp"; }
+const fdMe = () => String(S.me || (S.role === "area" ? "Area manager" : S.role === "shop" ? "Detail shop" : ROLES[S.role] ? ROLES[S.role].label : "")).slice(0, 60);
+function fdErr(e){
+  const m = (e && e.message) || "";
+  if (/need_pass/.test(m)) return "This device needs the store code again to open paperwork.";
+  if (/too_old/.test(m)) return "That car was delivered before today. Bring the paper to the shop.";
+  if (/two_max/.test(m)) return "That car already has 2 invoice photos.";
+  if (/need_sig/.test(m)) return "Sign and type your name first.";
+  if (/not_allowed/.test(m)) return "Only an area manager can delete signed paperwork.";
+  if (/fd_pdf_ok|too large|payload/i.test(m)) return "That PDF is too big (4 MB max).";
+  if (/dup_code/.test(m)) return "That code is already used by a store, the PIN or another Finance code.";
+  if (/bad_code/.test(m)) return "Codes are 4 to 6 numbers.";
+  return "That didn’t work. Check the connection and try again.";
+}
+function fdBadge(j, big){
+  return fdSafe(() => {
+    if (!fdOn(j.store)) return "";
+    let h = "";
+    if (fdAddon(j)) h += '<span class="flag fd-add">Finance add-on</span>';
+    if ((j.finPending || 0) > 0) h += '<span class="flag fd-need">Needs signature' + (j.finPending > 1 ? " (" + j.finPending + ")" : "") + '</span>';
+    if (!big && j.invoicePaper) h += '<span class="flag fd-paper">Invoice: paper copy</span>';
+    return h;
+  });
+}
+
+/* ---- loading ---- */
+async function fdLoadFlags(){
+  try{
+    if (!db){ FD.flagOk = true; return; }
+    const { data, error } = await db.from("feature_flags").select("key,enabled").or("key.like.findocs:%,key.like.invoicenum:%");
+    if (error) throw error;
+    const f = {}, n = {};
+    (data || []).forEach(r => { if (r.key.indexOf("findocs:") === 0) f[r.key.slice(8)] = !!r.enabled; else n[r.key.slice(11)] = !!r.enabled; });
+    FD.flags = f; FD.inum = n; FD.flagOk = true;
+  }catch(e){ FD.flags = {}; FD.inum = {}; FD.flagOk = false; }
+}
+async function fdLoad(){
+  if (!db || !S.secure) return;
+  const st = seesAll() ? "*" : S.store;
+  if (!st || !fdOn(st)) return;
+  const tok = fdTok(st); if (!tok) return;
+  try{
+    // Only the last 2 days (today's cars). Older paperwork is fetched per car or through Paperwork search, so this stays small and fast.
+    const { data, error } = await db.rpc("ts_fd_list", { tok, st, since: new Date(Date.now() - 2 * DAY).toISOString() });
+    if (error){
+      if (/ts_fd_list|schema cache|does not exist/i.test(error.message || "")) FD.setupOk = false;
+      else if (/need_pass/.test(error.message || "") && !seesAll()) fdSetPass(null);
+      return;
+    }
+    FD.setupOk = true; FD.docs = (data && data.docs) || []; FD.inv = (data && data.inv) || []; FD.loaded = true;
+  }catch(e){ console.warn("Finance paperwork didn't load (board unaffected):", e); }
+}
+async function fdLoadCatch(){
+  if (!db || !S.secure || !seesAll() || !fdOn("*")) return;
+  const tok = fdTok("*"); if (!tok) return;
+  try{
+    const { data, error } = await db.rpc("ts_fd_catch", { tok, since: new Date(Date.now() - 30 * DAY).toISOString() });
+    if (!error){ FD.catchList = (data || []).filter(c => corpOk(c.store) && fdOn(c.store)); FD.catchOk = true; }
+  }catch(e){}
+}
+function fdRedraw(force){
+  const sig = JSON.stringify(FD.flags) + JSON.stringify(FD.inum) + FD.flagOk + FD.setupOk + "|" + FD.docs.map(d => d.id + d.status).join() + "|" + FD.inv.map(d => d.id).join() + "|" + FD.catchList.length + "|" + FD.busy + "|" + !!FD.pass;
+  if (!force && sig === FD.sig) return; FD.sig = sig;
+  fdSafe(() => {
+    if (S.sheet){ const el = document.getElementById("fdSec-" + S.sheet.id), j = S.jobs.find(x => x.id === S.sheet.id); if (el && j) el.outerHTML = fdSlot(j); }
+    if (S.view === "stores" && seesAll()){ const el = document.getElementById("fdCatch"); if (el) el.outerHTML = fdCatchPanel(); }
+    if ((S.view === "queue" || S.view === "board") && !typingNow()) renderMain();
+  });
+}
+async function fdTick(){
+  if (FD.running || document.hidden) return; FD.running = true;   // paused while the screen is off / tab hidden
+  try{
+    const was = JSON.stringify(FD.flags) + JSON.stringify(FD.inum);
+    await fdLoadFlags();
+    if (fdOn(seesAll() ? "*" : S.store)){ await fdLoad(); if (S.view === "stores") await fdLoadCatch(); }
+    const flagsChanged = JSON.stringify(FD.flags) + JSON.stringify(FD.inum) !== was;
+    if (flagsChanged && (S.role === "area" || S.role === "corp" || S.role === "finance") && !typingNow()) render(true);   // shows/hides the Paperwork tab
+    else fdRedraw(flagsChanged);
+  }catch(e){}
+  FD.running = false;
+}
+(function(){
+  let started = false;
+  setInterval(() => { if (!S.loaded || started) return; started = true; fdTick(); setInterval(fdTick, 30000); }, 1000);
+})();
+
+/* ---- the Delivered gate (called from setStatus and the add-on Delivered button) ----
+   Returns { ok:true } to go ahead, { ok:true, unverified:true } if the check couldn't run and they tapped again,
+   or { ok:false } to stop. Never throws. */
+async function fdGate(j){
+  try{
+    if (!j || !fdOn(j.store) || !db) return { ok: true };
+    let n = null, invN = 0;
+    for (let i = 0; i < 3 && n === null; i++){
+      try{ const { data, error } = await db.rpc("ts_fd_check", { job: j.id }); if (!error && data && typeof data.pending === "number"){ n = data.pending; invN = data.inv || 0; } }catch(e){}
+      if (n === null && i < 2) await new Promise(r => setTimeout(r, 700));
+    }
+    if (n === null){
+      if (FD.ask[j.id] && Date.now() - FD.ask[j.id] < 20000){ delete FD.ask[j.id]; return { ok: true, unverified: true }; }
+      FD.ask[j.id] = Date.now();
+      toast("Couldn’t check the finance paperwork (connection). Tap Delivered again to deliver anyway. It will be flagged for the area manager.", true);
+      return { ok: false };
+    }
+    if (n > 0){
+      toast(n + " finance PDF" + (n > 1 ? "s need" : " needs") + " a signature first." + (S.tv ? " Sign it on a phone." : S.role === "area" ? " Sign it, or use Override." : ""), true);
+      if (!S.tv && (!S.sheet || S.sheet.id !== j.id)) openSheet(j.id, "fd");
+      return { ok: false };
+    }
+    // Invoice photo: strongly recommended when products were sold or paperwork was uploaded.
+    const fresh = S.jobs.find(x => x.id === j.id) || j;
+    if (fdSold(fresh) && !(invN > 0) && !(fresh.finInv > 0) && !fdInvFor(j.id).length && !fresh.invoicePaper){
+      toast("No invoice photo yet. Take one, or tap “No photo” and print the invoice.", true);
+      if (!S.sheet || S.sheet.id !== j.id) openSheet(j.id, "fd"); else fdScroll();
+      return { ok: false };
+    }
+    return { ok: true };
+  }catch(e){ console.warn("Finance gate:", e); return { ok: true, unverified: true }; }
+}
+function fdScroll(){ setTimeout(() => document.getElementById("fdSec-" + (S.sheet && S.sheet.id))?.scrollIntoView({ block: "center" }), 60); }
+
+/* ---- sheet section ---- */
+function fdSlot(j){ return fdSection(j) || (j ? '<span id="fdSec-' + esc(j.id) + '"></span>' : ""); }
+function fdSection(j){
+  return fdSafe(() => {
+    if (!j || !fdOn(j.store)) return "";
+    const tok = fdTok(j.store), docs = fdDocsFor(j.id), inv = fdInvFor(j.id), area = S.role === "area";
+    const pend = tok && FD.loaded ? docs.filter(d => d.status === "needs").length : (j.finPending || 0);
+    let h = '<div class="sec fd-sec" id="fdSec-' + esc(j.id) + '"><h3>Finance paperwork</h3>';
+    if (fdAddon(j)) h += '<div class="fd-banner">Finance add-on: products were added after delivery. Sign the paperwork and snap the invoice, then mark it delivered again.</div>';
+    if (!tok){
+      h += '<p class="muted" style="margin:0 0 10px">' + (pend ? '<b style="color:var(--bad)">' + pend + ' PDF' + (pend > 1 ? "s need" : " needs") + ' a signature.</b> ' : "") +
+        (S.role === "corp" || S.tv ? "Paperwork opens on a signed-in phone." : "Enter your store code once to open and sign paperwork on this device.") + '</p>';
+      if (!S.tv && S.canWrite && S.role !== "area" && S.role !== "corp")
+        h += '<div class="row" style="flex-wrap:nowrap;gap:8px"><input class="input" id="fdCode" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="Store code" autocomplete="off" style="max-width:180px"><button class="btn primary" data-action="fd-pass">Open paperwork</button></div>';
+      if (j.invoicePaper) h += '<p style="margin:10px 0 0"><span class="flag fd-paper">Invoice: paper copy</span></p>';
+      else if (S.canWrite && S.role !== "corp" && !(j.finInv > 0)) h += fdPaperBox(j);
+      if (fdAddon(j) && p0().deliver && S.canWrite) h += fdRedeliverBtn(j);
+      return h + '</div>';
+    }
+    if (!FD.loaded) return h + '<p class="muted">Loading…</p></div>';
+    if (!FD.jobDocs[j.id] && !FD.jobBusy[j.id]){ FD.jobBusy[j.id] = 1; fdLoadJob(j.id, j.store).then(() => { delete FD.jobBusy[j.id]; fdRedraw(true); }); }
+    // PDFs
+    h += docs.length ? '<div class="fd-list">' + docs.map(d => {
+      const st = d.status === "needs" ? '<b style="color:var(--bad)">Needs signature</b>'
+        : d.status === "signed" ? '<b style="color:var(--ok)">Signed</b> by ' + esc(d.signer || "") + ', ' + esc(fmtTime(new Date(d.signed_at).getTime()))
+        : '<b style="color:var(--warn)">Overridden</b> by ' + esc(d.override_by || "") + (d.override_reason ? ' (' + esc(d.override_reason) + ')' : "");
+      return '<div class="fd-doc"><div style="flex:1;min-width:0"><div style="font-weight:700">📄 ' + esc(d.name) + '</div><div class="muted" style="font-size:14px">' + st + '</div></div>' +
+        (d.status === "needs" && fdCanSign() ? '<button class="btn primary" data-action="fd-sign" data-id="' + esc(d.id) + '">Sign</button>' : "") +
+        '<button class="btn" data-action="fd-view" data-id="' + esc(d.id) + '">View</button>' +
+        ((area || (S.role === "finance" && d.status === "needs" && S.canWrite)) ? '<button class="btn danger" data-action="fd-del" data-id="' + esc(d.id) + '">' + (FD.delAsk === d.id ? "Tap again" : "Delete") + '</button>' : "") + '</div>';
+    }).join("") + '</div>' : '<p class="muted" style="margin:0 0 10px">No finance PDFs on this car.' + (S.role === "finance" ? "" : " No PDF means nothing to sign.") + '</p>';
+    if (fdCanUpload()){
+      const old = j.status === "delivered" && !fdAddon(j) && !isToday(j.deliveredAt);
+      h += old ? '<p class="muted" style="margin:6px 0 10px">Delivered before today: bring the paper to the shop.</p>'
+        : '<div class="row" style="margin:6px 0 10px"><button class="btn primary" data-action="fd-up" data-id="' + esc(j.id) + '"' + (FD.busy ? " disabled" : "") + '>' + (FD.busy ? esc(FD.upMsg || "Uploading…") : "+ Upload PDF for us to sign") + '</button></div>';
+    }
+    if (area && pend > 0 && S.canWrite)
+      h += '<div class="fd-over"><label class="field" style="margin:0"><span>Area manager override (deliver without a signature)</span><input class="input" id="fdWhy" placeholder="Reason" maxlength="200"></label><button class="btn danger" data-action="fd-override" data-id="' + esc(j.id) + '">Override</button></div>';
+    // Invoice photos
+    h += '<h3 style="margin-top:16px">Invoice photo <span class="muted" style="font-weight:500">(' + inv.length + ' of 2)</span></h3>';
+    if (inv.length) h += '<div class="dp-grid">' + inv.map(i => '<button class="dp-th" data-action="fd-inv-open" data-id="' + esc(i.id) + '" aria-label="Open invoice photo">' +
+      (FD.img[i.id] ? '<img alt="" src="' + esc(FD.img[i.id]) + '">' : '<span class="muted">' + (FD.img["!" + i.id] ? "Couldn’t load" : "Loading…") + '</span>') + '</button>').join("") + '</div>' +
+      '<div class="muted" style="font-size:14px;margin:4px 0 8px">' + inv.map(i => (i.invoice_no ? "Invoice #" + esc(i.invoice_no) + " · " : "") + esc(i.taken_by || "") + " · " + esc(fmtTime(new Date(i.created_at).getTime()))).join("<br>") + '</div>';
+    if (inv.some(i => !FD.img[i.id] && !FD.img["!" + i.id])) setTimeout(() => fdFetchInv(inv.map(i => i.id)), 0);
+    if (j.invoicePaper) h += '<p style="margin:6px 0"><span class="flag fd-paper">Invoice: paper copy</span></p>';
+    const pend0 = FD.pendInv[j.id];
+    if (pend0) h += '<div class="fd-warn" style="margin:8px 0">The invoice photo is <b>not saved yet</b> (connection). It’s kept on this phone. <button class="btn primary" style="margin-left:6px" data-action="fd-inv-retry" data-id="' + esc(j.id) + '"' + (FD.busy ? " disabled" : "") + '>Try again</button></div>';
+    if (fdCanSign() && inv.length < 2 && !pend0){
+      h += '<div class="row" style="gap:8px;margin-top:6px;align-items:flex-end"><label class="field" style="margin:0;flex:1;min-width:150px"><span>Invoice #' + (fdInvNumReq(j.store) ? ' <em>*</em>' : ' <span class="muted" style="font-weight:400">(optional)</span>') + '</span><input class="input" id="fdInvNo" maxlength="40" autocomplete="off"></label>' +
+        '<button class="btn primary" data-action="fd-inv" data-id="' + esc(j.id) + '"' + (FD.busy ? " disabled" : "") + '>' + (FD.busy && FD.upMsg ? esc(FD.upMsg) : "📷 Take invoice photo") + '</button></div>';
+      if (!inv.length && !j.invoicePaper) h += fdPaperBox(j);
+    }
+    if (fdAddon(j) && p0().deliver && S.canWrite) h += fdRedeliverBtn(j);
+    return h + '</div>';
+  });
+}
+const p0 = () => perms(S.role);
+function fdSold(j){ return !!((j.products && j.products.length) || (j.finPending > 0) || fdDocsFor(j.id).length || fdAddon(j)); }
+function fdPaperBox(j){
+  if (!fdSold(j)) return "";
+  return '<div style="margin-top:10px">' + (FD.paperAsk[j.id]
+    ? '<div class="fd-warn">No photo taken. <b>Print the invoice and hand it to the correct person.</b></div><button class="btn danger" style="margin-top:8px" data-action="fd-paper" data-id="' + esc(j.id) + '">I understand. I’ll print it and hand it over.</button>'
+    : '<button class="btn" data-action="fd-paper" data-id="' + esc(j.id) + '">No photo, paper copy instead</button>') + '</div>';
+}
+function fdRedeliverBtn(j){ return '<div class="row" style="margin-top:12px"><button class="btn primary big" data-action="fd-redeliver" data-id="' + esc(j.id) + '">Mark delivered</button></div>'; }
+async function fdFetchInv(ids){
+  const tok = fdTok(S.sheet ? (S.jobs.find(x => x.id === S.sheet.id) || {}).store : S.store);
+  for (const id of ids){
+    if (FD.img[id] || FD.img["!" + id] || !tok) continue;
+    try{ const { data, error } = await db.rpc("ts_inv_get", { tok, pid: id }); if (!error && data) FD.img[id] = data; else FD.img["!" + id] = 1; }catch(e){ FD.img["!" + id] = 1; }
+  }
+  fdRedraw(true);
+}
+
+/* ---- catch list (area manager / corporate, All stores page) ---- */
+function fdCatchPanel(){
+  return fdSafe(() => {
+    if (!seesAll() || !fdOn("*") || !FD.catchOk) return '<span id="fdCatch"></span>';
+    const l = FD.catchList;
+    return '<div class="panel" id="fdCatch" style="margin-top:16px"><h3 style="font-size:20px">Delivered without a signature <span class="muted" style="font-weight:500">(last 30 days)</span></h3>' +
+      (l.length ? '<div class="set-list">' + l.map(c => '<div class="set-item"><button class="btn" data-action="open" data-id="' + esc(c.job_id) + '">#' + esc(c.stock || "") + '</button><span style="flex:1">' + esc(c.vehicle || "Vehicle") + ' · ' + esc(storeName(c.store)) + '</span><span class="muted" style="font-size:14px">' +
+        (c.unsigned > 0 ? c.unsigned + ' unsigned PDF' + (c.unsigned > 1 ? "s" : "") : "") + (c.unverified ? (c.unsigned > 0 ? " · " : "") + "check skipped (connection)" : "") + '</span></div>').join("") + '</div>'
+        : '<p class="muted" style="margin:0">None. Every car with finance paperwork was signed before delivery.</p>') + '</div>';
+  });
+}
+
+/* ---- Setup ---- */
+function fdSwitchPanel(){
+  return fdSafe(() => {
+    if (S.role !== "area") return "";
+    let h = '<div class="panel"><h3 style="font-size:22px">Finance paperwork</h3><p class="muted">Finance uploads a PDF to a car; the shop signs it on a phone, and the car can’t be marked Delivered until it’s signed (an area manager can override). Detailers can snap 1–2 invoice photos. Finance logs in with the store’s <b>Finance code</b>, and only finance can add products. Kept 90 days. Off means that store’s board works exactly like today.</p>';
+    if (!S.secure) return h + '<div class="warn-box">Needs sql/secure-codes.sql first.</div></div>';
+    if (!FD.flagOk) return h + '<div class="warn-box">The switches aren’t reachable right now. Finance paperwork stays off until they are.</div></div>';
+    if (!FD.setupOk || FD.fcodesMissing) return h + '<div class="warn-box">Run <b>sql/finance-docs.sql</b> in Supabase before turning this on.</div></div>';
+    if (!FD.fcodes){ setTimeout(fdLoadFcodes, 0); return h + '<p class="muted">Loading…</p></div>'; }
+    const dis = FD.saving ? " disabled" : "";
+    return h + '<div class="set-list">' + stores().map(s => {
+      const on = FD.flags[s.id] === true, num = FD.inum[s.id] === true, fc = FD.fcodes[s.id] || "";
+      return '<div class="set-item" style="flex-wrap:wrap;gap:8px"><span style="flex:1;min-width:140px;font-weight:600">' + esc(s.name) + '</span>' +
+        '<span class="row" style="flex-wrap:nowrap;gap:6px"><input class="input" type="password" autocomplete="off" inputmode="numeric" pattern="[0-9]*" maxlength="6" style="width:120px" placeholder="Finance code" value="' + esc(fc) + '" data-fcode="' + esc(s.id) + '"' + dis + '><button class="btn" type="button" data-pinpeek="1">Show</button><button class="btn" data-action="fd-fcode" data-id="' + esc(s.id) + '"' + dis + '>Save</button></span>' +
+        '<button class="btn" style="width:150px" data-action="fd-inum" data-id="' + esc(s.id) + '"' + dis + '>Invoice #: ' + (num ? "required" : "optional") + '</button>' +
+        '<span style="width:44px;font-weight:700;color:' + (on ? "var(--ok)" : "var(--muted)") + '">' + (on ? "ON" : "OFF") + '</span>' +
+        '<button class="btn' + (on ? "" : " primary") + '" style="width:110px" data-action="fd-flag" data-id="' + esc(s.id) + '"' + dis + '>' + (on ? "Turn off" : "Turn on") + '</button></div>';
+    }).join("") + '</div><p class="muted" style="font-size:14px;margin:10px 0 0">Set a store’s Finance code before turning it on. Changing a Finance code signs that store’s finance devices out.</p>' + fdUsageLine() + '</div>';
+  });
+}
+function fdUsageLine(){
+  if (!FD.usage){ setTimeout(fdLoadUsage, 0); return ""; }
+  if (FD.usage.err) return "";
+  const mb = (FD.usage.bytes || 0) / 1048576;
+  return '<p class="muted" style="font-size:14px;margin:6px 0 0">Stored now: ' + (FD.usage.docs || 0) + ' PDFs, ' + (FD.usage.photos || 0) + ' invoice photos · ' + (mb < 1024 ? mb.toFixed(0) + " MB" : (mb / 1024).toFixed(1) + " GB") + ' (cleared after 90 days).</p>';
+}
+async function fdLoadFcodes(){
+  if (FD.fcodesBusy || !S.amTok) return; FD.fcodesBusy = true;
+  try{
+    const { data, error } = await secureRpc("ts_fcodes_get", { tok: S.amTok });
+    if (error){ FD.fcodesMissing = /ts_fcodes_get|schema cache|does not exist/i.test(error.message || ""); }
+    else { FD.fcodes = data || {}; FD.fcodesMissing = false; }
+  }catch(e){}
+  FD.fcodesBusy = false; if (S.view === "settings" && !typingNow()) render(true);
+}
+
+/* ---- Finance login (Finance code) ---- */
+function fdFinGate(){
+  return '<form class="narrow panel form" data-form="fdfin" autocomplete="off"><h2>Enter your Finance code</h2>' +
+    '<p class="muted" style="margin:0">' + esc(storeName(S.store)) + ' uses finance paperwork. Your area manager can give you the Finance code.</p>' +
+    '<input class="input" name="code" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autofocus aria-label="Finance code" style="font-size:30px;letter-spacing:.3em;text-align:center">' +
+    '<div id="fdFinErr"></div><button class="btn primary big" type="submit">Unlock</button></form>';
+}
+// Finance devices at a store with paperwork ON must use the Finance code (not the store code).
+// Store code screen, Finance role: a Finance code unlocks the store AND gives the finance pass in one step.
+async function fdFinLogin(code){
+  try{ return await fdGetPass(code, "finance"); }catch(e){ if (/too_many_tries/.test((e && e.message) || "")) throw e; return null; }
+}
+function fdNeedFinGate(){ return fdSafe(() => S.role === "finance" && S.secure && !!db && S.store && S.store !== "*" && fdOn(S.store) && fdPassKind() !== "finance", false); }
+async function fdGetPass(code, kind){
+  const { data, error } = await db.rpc("ts_fd_pass", { code, kind });
+  if (error) throw error;
+  if (!data || !data.store) return null;
+  fdSetPass({ store: data.store, tok: data.tok, kind }); return data.store;
+}
+document.addEventListener("submit", async e => {
+  const f = e.target; if (!f || f.dataset.form !== "fdfin") return;
+  e.preventDefault();
+  const inp = f.querySelector('[name="code"]'), v = String((inp || {}).value || "").trim(), err = document.getElementById("fdFinErr");
+  try{
+    const st = await fdGetPass(v, "finance");
+    if (!st || st !== S.store){ if (st) fdSetPass(null); err.innerHTML = '<div class="err-msg" role="alert">That code didn’t match. Check with your area manager.</div>'; if (inp){ inp.value = ""; inp.focus(); } return; }
+    FD.loaded = false; await fdLoad(); render(true);
+  }catch(ex){ err.innerHTML = '<div class="err-msg" role="alert">' + esc(codeMsg(ex)) + '</div>'; }
+}, true);
+
+/* ---- PDF tools (loaded only when someone opens a PDF) ---- */
+function fdScript(src, test){
+  return new Promise((res, rej) => {
+    if (test()) return res();
+    const s = document.createElement("script"); s.src = src; s.async = true;
+    const t = setTimeout(() => rej(new Error("load")), 20000);
+    s.onload = () => { clearTimeout(t); test() ? res() : rej(new Error("load")); }; s.onerror = () => { clearTimeout(t); s.remove(); rej(new Error("load")); };
+    document.head.appendChild(s);
+  });
+}
+// The PDF tools live next to index.html (vendor-*.js). If those files are missing, fall back to the public CDN.
+const PDFJS_CDN = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/";
+async function fdPdfJs(){
+  let local = true;
+  try{ await fdScript("vendor-pdf.min.js", () => !!window.pdfjsLib); }
+  catch(e){ local = false; await fdScript(PDFJS_CDN + "pdf.min.js", () => !!window.pdfjsLib); }
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc = local ? "vendor-pdf.worker.min.js" : PDFJS_CDN + "pdf.worker.min.js";
+  return window.pdfjsLib;
+}
+async function fdPdfLib(){
+  try{ await fdScript("vendor-pdf-lib.min.js", () => !!window.PDFLib); }
+  catch(e){ await fdScript("https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js", () => !!window.PDFLib); }
+  return window.PDFLib;
+}
+function fdB64(dataUrl){ const b = atob(dataUrl.split(",")[1] || ""), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+function fdBlobUrl(dataUrl, type){ return URL.createObjectURL(new Blob([fdB64(dataUrl)], { type })); }
+// Draw every page as an image (iPhone Safari only shows page 1 of a PDF inside a page).
+async function fdRenderPages(dataUrl, box){
+  const lib = await fdPdfJs();
+  const pdf = await lib.getDocument({ data: fdB64(dataUrl) }).promise;
+  const w = Math.min(900, box.clientWidth || 600);
+  for (let n = 1; n <= Math.min(pdf.numPages, 30); n++){
+    const pg = await pdf.getPage(n), v1 = pg.getViewport({ scale: 1 }), sc = (w / v1.width) * Math.min(2, window.devicePixelRatio || 1), vp = pg.getViewport({ scale: sc });
+    const c = document.createElement("canvas"); c.width = vp.width; c.height = vp.height; c.className = "fd-page";
+    await pg.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
+    box.appendChild(c);
+  }
+  if (pdf.numPages > 30){ const p = document.createElement("p"); p.className = "muted"; p.textContent = "Showing the first 30 pages. Tap Open full PDF for the rest."; box.appendChild(p); }
+}
+
+/* ---- view / sign pop-up ---- */
+async function fdOpen(did, mode){
+  const d = fdFindDoc(did); if (!d) return;
+  const tok = fdTok(d.store); if (!tok) return;
+  FD.modal = { id: did, mode, name: d.name, store: d.store, job: d.job_id, loading: true, data: null };
+  fdModal();
+  try{
+    const data = await fdCall("ts_fd_get", { tok, did });
+    if (!data) throw new Error("missing");
+    if (!FD.modal || FD.modal.id !== did) return;
+    FD.modal.data = data; FD.modal.loading = false; fdModal();
+    const box = document.getElementById("fdPages");
+    if (box) fdRenderPages(data.pdf, box).catch(() => { box.innerHTML = '<p class="muted">Couldn’t show the pages here. Tap <b>Open full PDF</b> to read it.</p>'; });
+  }catch(e){ if (FD.modal){ FD.modal.loading = false; FD.modal.err = true; fdModal(); } }
+}
+function fdModal(){
+  let root = document.getElementById("fdRoot");
+  if (!root){ root = document.createElement("div"); root.id = "fdRoot"; document.body.appendChild(root); }
+  const m = FD.modal;
+  if (!m){ root.innerHTML = ""; return; }
+  if (m.img){
+    root.innerHTML = '<div class="backdrop fd-modal" data-action="fd-close-bg"><div class="sheet" role="dialog" aria-modal="true" aria-label="Invoice photo" style="max-width:960px">' +
+      '<div class="sheet-head"><div style="flex:1;min-width:0"><div class="muted">Invoice photo</div><h2>' + esc(m.name || "") + '</h2></div><button class="x" data-action="fd-close" aria-label="Close">×</button></div>' +
+      '<div class="sec">' + (m.loading ? '<p class="muted">Loading…</p>' : m.err ? '<div class="warn-box">Couldn’t load the photo. Check the connection and try again.</div>' :
+        '<a class="btn" href="' + esc(m.img) + '" download="' + esc((m.file || "invoice") + ".jpg") + '">⬇ Download</a><img alt="Invoice" src="' + esc(m.img) + '" style="display:block;width:100%;margin-top:10px;border-radius:8px;background:#fff">') + '</div></div></div>';
+    return;
+  }
+  const signed = m.data && m.data.status !== "needs";
+  let h = '<div class="backdrop fd-modal" data-action="fd-close-bg"><div class="sheet" role="dialog" aria-modal="true" aria-label="Finance paperwork" style="max-width:960px">' +
+    '<div class="sheet-head"><div style="flex:1;min-width:0"><div class="muted">Finance paperwork</div><h2>' + esc(m.name) + '</h2></div><button class="x" data-action="fd-close" aria-label="Close">×</button></div>';
+  if (m.loading) h += '<div class="sec"><p class="muted">Loading the PDF…</p></div>';
+  else if (m.err) h += '<div class="sec"><div class="warn-box">Couldn’t open this PDF. Check the connection and try again.</div></div>';
+  else {
+    h += '<div class="sec"><div class="row" style="gap:8px"><button class="btn" data-action="fd-openfull">🖨 Open / print</button>' + (signed ? '<button class="btn" data-action="fd-download">⬇ Download signed copy</button>' : '<button class="btn" data-action="fd-download">⬇ Download</button>') + '</div>' +
+      '<div id="fdPages" class="fd-pages"></div></div>';
+    if (signed && m.data.sig) h += '<div class="sec"><h3>Signature</h3><img alt="Signature" src="' + esc(m.data.sig) + '" style="max-width:320px;background:#fff;border:1px solid var(--line);border-radius:8px"><p class="muted">' + esc(m.data.signer || "") + (m.data.signed_at ? ", " + esc(fmtTime(new Date(m.data.signed_at).getTime())) : "") + '</p></div>';
+    if (m.mode === "sign" && !signed && fdCanSign())
+      h += '<div class="sec"><h3>Sign here</h3><p class="muted" style="margin:0 0 8px">Scroll through every page above first. Sign with your finger in the box.</p>' +
+        '<canvas id="fdPad" class="fd-pad" width="900" height="260"></canvas><div class="row" style="margin:8px 0"><button class="btn" data-action="fd-clear">Clear</button></div>' +
+        '<label class="field"><span>Your name <em>*</em></span><input class="input" id="fdName" maxlength="60" autocomplete="name" value="' + esc(S.me || "") + '"></label>' +
+        '<button class="btn primary big" data-action="fd-sign-save"' + (FD.busy ? " disabled" : "") + '>' + (FD.busy ? "Saving…" : "Sign") + '</button></div>';
+  }
+  root.innerHTML = h + '</div></div>';
+  fdPadWire();
+}
+function fdPadWire(){
+  const c = document.getElementById("fdPad"); if (!c || c.dataset.wired) return; c.dataset.wired = "1";
+  const x = c.getContext("2d"); x.lineWidth = 4; x.lineCap = "round"; x.lineJoin = "round"; x.strokeStyle = "#13202D";
+  let down = false, last = null; c.dataset.ink = "";
+  const pt = e => { const r = c.getBoundingClientRect(); return { x: (e.clientX - r.left) * c.width / r.width, y: (e.clientY - r.top) * c.height / r.height }; };
+  c.addEventListener("pointerdown", e => { e.preventDefault(); down = true; last = pt(e); try{ c.setPointerCapture(e.pointerId); }catch(er){} });
+  c.addEventListener("pointermove", e => { if (!down) return; e.preventDefault(); const p = pt(e); x.beginPath(); x.moveTo(last.x, last.y); x.lineTo(p.x, p.y); x.stroke(); last = p; c.dataset.ink = "1"; });
+  ["pointerup", "pointercancel", "pointerleave"].forEach(ev => c.addEventListener(ev, () => { down = false; }));
+}
+// Signed copy: the original PDF is never changed; a signature page is added only to the downloaded copy.
+async function fdDownload(){
+  const m = FD.modal; if (!m || !m.data) return;
+  const car = S.jobs.find(x => x.id === m.job);
+  const safe = ((car && car.stock ? "#" + car.stock + " " : "") + String(m.name || "paperwork")).replace(/[^\w\- ]+/g, "").trim() || "paperwork";
+  let url = null, name = safe + ".pdf";
+  if (m.data.status !== "needs"){
+    try{
+      const L = await fdPdfLib();
+      const doc = await L.PDFDocument.load(fdB64(m.data.pdf), { ignoreEncryption: true });
+      const pg = doc.addPage([612, 792]), f = await doc.embedFont(L.StandardFonts.Helvetica);
+      pg.drawText("Teph Seal signature page", { x: 50, y: 720, size: 20, font: f });
+      pg.drawText("Document: " + String(m.name || ""), { x: 50, y: 690, size: 12, font: f });
+      if (m.data.status === "signed"){
+        pg.drawText("Signed by: " + String(m.data.signer || ""), { x: 50, y: 670, size: 12, font: f });
+        pg.drawText("Signed at: " + new Date(m.data.signed_at).toLocaleString(), { x: 50, y: 650, size: 12, font: f });
+        if (m.data.sig){ const im = await doc.embedPng(fdB64(m.data.sig)), s = Math.min(400 / im.width, 130 / im.height); pg.drawImage(im, { x: 50, y: 490, width: im.width * s, height: im.height * s }); }
+      } else pg.drawText("Area manager override (delivered without a signature)", { x: 50, y: 670, size: 12, font: f });
+      url = URL.createObjectURL(new Blob([await doc.save()], { type: "application/pdf" })); name = safe + " (signed).pdf";
+    }catch(e){ console.warn("Signed copy:", e); toast("Couldn’t build the signed copy, so this is the original PDF. The signature is shown on screen.", true); }
+  }
+  if (!url) url = fdBlobUrl(m.data.pdf, "application/pdf");
+  const a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function fdShowInv(id, store, label){
+  FD.modal = { img: FD.img[id] || null, name: label || "", file: "invoice " + (label || id), loading: !FD.img[id] }; fdModal();
+  if (FD.img[id]) return;
+  try{ const data = await fdCall("ts_inv_get", { tok: fdTok(store), pid: id }); if (!data) throw new Error("missing"); FD.img[id] = data; if (FD.modal && FD.modal.loading){ FD.modal.img = data; FD.modal.loading = false; fdModal(); } }
+  catch(e){ if (FD.modal){ FD.modal.loading = false; FD.modal.err = true; fdModal(); } }
+}
+// Invoice photos: sharper than damage photos so the invoice # and prices stay readable.
+function fdShrinkInv(file){
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), im = new Image();
+    const t = setTimeout(() => { URL.revokeObjectURL(url); rej(new Error("photo")); }, 30000);
+    im.onload = () => {
+      clearTimeout(t);
+      try{
+        const max = 1800, sc = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
+        const c = document.createElement("canvas"); c.width = Math.round(im.naturalWidth * sc); c.height = Math.round(im.naturalHeight * sc);
+        const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
+        let q = 0.8, out = c.toDataURL("image/jpeg", q);
+        while (out.length > 850000 && q > 0.35){ q -= 0.1; out = c.toDataURL("image/jpeg", q); }
+        URL.revokeObjectURL(url);
+        if (out.length > 850000 || out.indexOf("data:image/jpeg;base64,") !== 0) return rej(new Error("photo"));
+        res(out);
+      }catch(e){ URL.revokeObjectURL(url); rej(e); }
+    };
+    im.onerror = () => { clearTimeout(t); URL.revokeObjectURL(url); rej(new Error("photo")); };
+    im.src = url;
+  });
+}
+async function fdSaveInv(j){
+  const p = FD.pendInv[j.id]; if (!p || FD.busy) return;
+  FD.busy = true; FD.upMsg = "Saving photo…"; fdRedraw(true);
+  try{
+    await fdCall("ts_inv_add", { tok: fdTok(j.store), pid: p.pid, job: j.id, img: p.img, invno: p.no, who: fdMe() });
+    delete FD.pendInv[j.id];
+    if (j.invoicePaper) try{ await api.update(j.id, { invoicePaper: false }); }catch(er){}
+    await fdLoadJob(j.id, j.store);
+    toast(fdInvFor(j.id).some(i => i.id === p.pid) ? "Invoice photo saved ✓" : "Invoice photo sent. It will show in a moment.");
+  }catch(ex){
+    if (/two_max|need_pass/.test((ex && ex.message) || "")){ delete FD.pendInv[j.id]; toast(fdErr(ex), true); }
+    else toast("Couldn’t save the photo (connection). It’s kept on this phone. Tap Try again.", true);
+  }
+  FD.busy = false; FD.upMsg = ""; delete FD.paperAsk[j.id]; await fdRefresh(j.id, j.store);
+}
+// PDF upload: checked, sent in ~375 KB pieces (each retried), put back together on the server and fingerprint-checked.
+async function fdUpload(j, f){
+  if (f.size > 4 * 1024 * 1024){ toast("That PDF is too big (4 MB max). Try saving it smaller.", true); return; }
+  if (!(window.crypto && crypto.subtle)){ toast("This browser can’t upload securely. Use Chrome, Edge or Safari.", true); return; }
+  FD.busy = true; FD.upMsg = "Checking the PDF…"; fdRedraw(true);
+  try{
+    const buf = new Uint8Array(await f.arrayBuffer());
+    if (String.fromCharCode.apply(null, buf.subarray(0, 5)) !== "%PDF-"){ toast("That file isn’t a real PDF. Save or print it as a PDF and try again.", true); return; }
+    const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", buf))).map(b => b.toString(16).padStart(2, "0")).join("");
+    let b64 = ""; for (let i = 0; i < buf.length; i += 0x8000) b64 += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+    b64 = btoa(b64);
+    const SZ = 500000, parts = Math.ceil(b64.length / SZ), upid = fdUuid(), tok = fdTok(j.store);
+    for (let i = 0; i < parts; i++){
+      FD.upMsg = "Uploading… " + Math.round(i / parts * 100) + "%"; fdRedraw(true);
+      await fdCall("ts_fd_up_part", { tok, upid, job: j.id, seq: i, part: b64.slice(i * SZ, (i + 1) * SZ) }, 4);
+    }
+    FD.upMsg = "Saving…"; fdRedraw(true);
+    await fdCall("ts_fd_up_done", { tok, upid, job: j.id, nm: f.name.replace(/\.pdf$/i, ""), who: fdMe(), parts, sha }, 4);
+    await fdLoadJob(j.id, j.store);
+    const ok = fdDocsFor(j.id).some(d => d.id === upid);
+    toast(ok ? "PDF saved ✓ The shop will see Needs signature." : "PDF sent. It will show in a moment.");
+    try{ await api.update(j.id, { log: addLog(j, "Finance PDF added (" + f.name.slice(0, 40) + ")") }); }catch(er){}
+  }catch(ex){
+    toast(/connection|fetch|network|load/i.test((ex && ex.message) || "") || !(ex && ex.message) ? "The PDF didn’t finish uploading (connection). Nothing was saved. Try again." : fdErr(ex), true);
+  }finally{ FD.busy = false; FD.upMsg = ""; await fdRefresh(j.id, j.store); }
+}
+
+
+/* ---- Paperwork search: area managers + corporate (their stores), finance (own store). 90 days, stores with finance paperwork ON ---- */
+function fdSearchStores(){ return stores().filter(s => FD.flags[s.id] === true && corpOk(s.id) && (S.role !== "finance" || s.id === S.store)); }
+function fdHasDocsTab(){ return fdSafe(() => ((S.role === "area" || S.role === "corp") && fdOn("*") || S.role === "finance" && fdOn(S.store) && fdPassKind() === "finance") && fdSearchStores().length > 0, false); }
+const FD_STATUS = { "": "Any status", needs: "Needs signature", signed: "Signed", override: "Overridden", paper: "Invoice: paper copy", noinv: "No invoice photo" };
+function viewDocs(){
+  return fdSafe(() => {
+    const F = FD.s, st = fdSearchStores();
+    if (!st.some(s => s.id === F.st)) F.st = "*";
+    if (!F.ran && !F.busy) setTimeout(() => fdSearch(false), 0);
+    const opt = (v, l, cur) => '<option value="' + esc(v) + '"' + (String(v) === String(cur) ? " selected" : "") + '>' + esc(l) + '</option>';
+    let h = '<div class="row"><h2>Paperwork</h2><span class="spacer"></span><span class="muted">Last 90 days · ' + esc(st.length === 1 ? st[0].name : st.length + " stores") + '</span></div>' +
+      '<form class="panel fd-search" data-form="fdsearch" autocomplete="off" role="search">' +
+      '<input class="input" id="fdQ" name="q" type="search" enterkeyhint="search" placeholder="Stock #, customer, salesperson, invoice #, vehicle, signer…" value="' + esc(F.q) + '" aria-label="Search paperwork">' +
+      '<div class="fd-filters">' +
+      (st.length > 1 ? '<select class="input" data-fdf="st" aria-label="Store">' + opt("*", "All stores", F.st) + st.map(s => opt(s.id, s.name, F.st)).join("") + '</select>' : "") +
+      '<select class="input" data-fdf="days" aria-label="Dates">' + [[1, "Today"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"]].map(x => opt(x[0], x[1], F.days)).join("") + '</select>' +
+      '<select class="input" data-fdf="status" aria-label="Status">' + Object.keys(FD_STATUS).map(k => opt(k, FD_STATUS[k], F.status)).join("") + '</select>' +
+      '<button class="btn primary" type="submit">Search</button></div></form>';
+    if (F.err) h += '<div class="warn-box" role="alert">' + esc(F.err) + '</div>';
+    h += '<div class="muted" style="margin:10px 2px" aria-live="polite">' + (F.busy && !F.rows.length ? "Searching…" : F.ran ? F.total + " car" + (F.total === 1 ? "" : "s") + " found" + (F.rows.length < F.total ? " · showing " + F.rows.length : "") : "") + '</div>';
+    h += '<div class="fd-results">' + F.rows.map(fdResultCard).join("") + '</div>';
+    if (F.rows.length < F.total) h += '<div class="row" style="justify-content:center;margin:14px 0"><button class="btn" data-action="fd-more"' + (F.busy ? " disabled" : "") + '>' + (F.busy ? "Loading…" : "Show more") + '</button></div>';
+    return h;
+  }, '<div class="warn-box">Paperwork search isn’t available right now.</div>');
+}
+function fdResultCard(r){
+  const when = r.delivered_at ? "Delivered " + fmtTime(+r.delivered_at) + " · " + new Date(+r.delivered_at).toLocaleDateString() : "Added " + new Date(r.last_at).toLocaleDateString();
+  return '<div class="panel fd-res"><div class="fd-res-head"><b>#' + esc(r.stock || "") + '</b> · ' + esc(r.vehicle || "Vehicle") + (r.customer ? ' · ' + esc(r.customer) : "") +
+    '<span class="spacer"></span><span class="muted">' + esc(storeName(r.store)) + '</span></div>' +
+    '<div class="muted" style="font-size:14px;margin:2px 0 8px">' + esc(when) + (r.salesperson ? ' · Sales: ' + esc(r.salesperson) : "") + (r.cleared ? ' · cleared from the board' : "") + '</div>' +
+    (r.docs || []).map(d => '<div class="fd-doc"><div style="flex:1;min-width:0"><div style="font-weight:700">📄 ' + esc(d.name) + '</div><div class="muted" style="font-size:14px">' +
+      (d.status === "needs" ? '<b style="color:var(--bad)">Not signed</b>' : d.status === "signed" ? '<b style="color:var(--ok)">Signed</b> by ' + esc(d.signer || "") + ' · ' + esc(new Date(d.signed_at).toLocaleString()) :
+        '<b style="color:var(--warn)">Overridden</b> by ' + esc(d.override_by || "") + (d.override_reason ? ' (' + esc(d.override_reason) + ')' : "")) +
+      ' · uploaded by ' + esc(d.uploaded_by || "finance") + '</div></div><button class="btn" data-action="fd-view" data-id="' + esc(d.id) + '">View / download</button></div>').join("") +
+    '<div class="fd-inv-line">' + ((r.inv || []).length ? (r.inv || []).map(i => '<button class="btn" data-action="fd-inv-open" data-id="' + esc(i.id) + '">🧾 ' + (i.invoice_no ? "Invoice #" + esc(i.invoice_no) : "Invoice photo") + '</button>').join("") :
+      r.paper ? '<span class="flag fd-paper">Invoice: paper copy</span>' : '<span class="muted">No invoice photo</span>') + '</div></div>';
+}
+async function fdSearch(more){
+  const F = FD.s; if (F.busy) return;
+  const tok = fdTok("*"); if (!tok || !db){ F.err = "Sign in again to search paperwork."; F.ran = true; return fdSearchDraw(); }
+  F.busy = true; F.err = ""; if (!more){ F.rows = []; F.total = 0; } fdSearchDraw();
+  const my = (F.seq = (F.seq || 0) + 1);
+  try{
+    const data = await fdCall("ts_fd_search", { tok, q: F.q, st: F.st, days: +F.days, status: F.status, lim: 25, off: more ? F.rows.length : 0 });
+    if (my !== F.seq) return;   // a newer search started
+    F.rows = (more ? F.rows : []).concat((data && data.rows) || []); F.total = (data && data.total) || 0;
+  }catch(e){ if (my === F.seq) F.err = /need_pass/.test((e && e.message) || "") ? "Your sign-in expired. Sign in again." : /ts_fd_search|schema cache|does not exist/.test((e && e.message) || "") ? "Run the latest sql/finance-docs.sql in Supabase first." : "Couldn’t search right now. Check the connection and try again."; }
+  if (my === F.seq){ F.busy = false; F.ran = true; fdSearchDraw(); }
+}
+function fdSearchDraw(){ if (S.view !== "docs") return; const q = document.getElementById("fdQ"), had = q && document.activeElement === q, pos = q ? q.selectionStart : 0; renderMain(); if (had){ const n = document.getElementById("fdQ"); if (n){ n.focus(); try{ n.setSelectionRange(pos, pos); }catch(e){} } } }
+document.addEventListener("submit", e => {
+  const f = e.target; if (!f || f.dataset.form !== "fdsearch") return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  FD.s.q = String((document.getElementById("fdQ") || {}).value || "").trim().slice(0, 80);
+  FD.s.ran = false; fdSearch(false);
+  try{ document.getElementById("fdQ").blur(); }catch(er){}
+}, true);
+let fdQTimer = null;
+document.addEventListener("input", e => {
+  if (e.target && e.target.id === "fdQ"){ clearTimeout(fdQTimer); fdQTimer = setTimeout(() => { FD.s.q = String(e.target.value || "").trim().slice(0, 80); fdSearch(false); }, 450); }
+});
+document.addEventListener("change", e => {
+  const k = e.target && e.target.dataset && e.target.dataset.fdf; if (!k) return;
+  FD.s[k] = e.target.value; FD.s.q = String((document.getElementById("fdQ") || {}).value || "").trim().slice(0, 80); fdSearch(false);
+});
+async function fdLoadUsage(){
+  if (FD.usageBusy || !S.amTok) return; FD.usageBusy = true;
+  try{ FD.usage = await fdCall("ts_fd_usage", { tok: S.amTok }, 1); }catch(e){ FD.usage = { err: 1 }; }
+  FD.usageBusy = false; if (S.view === "settings" && !typingNow()) render(true);
+}
+
+/* ---- clicks ---- */
+document.addEventListener("click", async e => {
+  const t = e.target.closest('[data-action^="fd-"]'); if (!t) return;
+  const a = t.dataset.action;
+  if (a === "fd-close-bg" && e.target !== t) return;
+  const jobOf = () => S.jobs.find(x => x.id === (t.dataset.id || (S.sheet && S.sheet.id)));
+  try{
+    if (a === "fd-close" || a === "fd-close-bg"){ FD.modal = null; fdModal(); return; }
+    if (a === "fd-pass"){
+      const inp = document.getElementById("fdCode"), v = String((inp || {}).value || "").trim(); if (!v) return;
+      t.disabled = true;
+      try{
+        const st = await fdGetPass(v, "store");
+        if (!st || st !== S.store){ if (st) fdSetPass(null); toast("That code didn’t match.", true); t.disabled = false; return; }
+      }catch(ex){ toast(codeMsg(ex), true); t.disabled = false; return; }
+      FD.loaded = false; await fdLoad(); fdRedraw(true); toast("Paperwork unlocked on this device"); return;
+    }
+    if (a === "fd-up"){
+      const j = jobOf(); if (!j || !fdCanUpload() || FD.busy) return;
+      const inp = document.createElement("input"); inp.type = "file"; inp.accept = "application/pdf,.pdf"; inp.style.display = "none";
+      inp.onchange = () => { const f = (inp.files || [])[0]; inp.remove(); if (f) fdUpload(j, f); };
+      document.body.appendChild(inp); inp.click(); return;
+    }
+    if (a === "fd-view"){ fdOpen(t.dataset.id, "view"); return; }
+    if (a === "fd-sign"){ if (!fdCanSign()) return; fdOpen(t.dataset.id, "sign"); return; }
+    if (a === "fd-openfull"){ const m = FD.modal; if (m && m.data){ const u = fdBlobUrl(m.data.pdf, "application/pdf"); window.open(u, "_blank"); setTimeout(() => URL.revokeObjectURL(u), 120000); } return; }
+    if (a === "fd-download"){ await fdDownload(); return; }
+    if (a === "fd-clear"){ const c = document.getElementById("fdPad"); if (c){ c.getContext("2d").clearRect(0, 0, c.width, c.height); c.dataset.ink = ""; } return; }
+    if (a === "fd-sign-save"){
+      const m = FD.modal, c = document.getElementById("fdPad"), nm = String((document.getElementById("fdName") || {}).value || "").trim();
+      if (!m || !c || FD.busy) return;
+      if (!c.dataset.ink){ toast("Sign in the box first.", true); return; }
+      if (!nm){ toast("Type your name.", true); return; }
+      const d = FD.docs.find(x => x.id === m.id); if (!d) return;
+      // shrink the signature so it saves fast
+      const sm = document.createElement("canvas"); sm.width = 450; sm.height = 130; sm.getContext("2d").drawImage(c, 0, 0, sm.width, sm.height);
+      FD.busy = true; fdModal();
+      try{
+        await fdCall("ts_fd_sign", { tok: fdTok(d.store), did: d.id, signer_name: nm, sig_png: sm.toDataURL("image/png"), device: (ROLES[S.role] ? ROLES[S.role].label : "") + " · " + navigator.userAgent.slice(0, 160) }, 4);
+        if (!S.me && S.role !== "shop"){ S.me = nm; LS.set("me", nm); }
+        const j = S.jobs.find(x => x.id === d.job_id);
+        if (j) try{ await api.update(j.id, { log: addLog(j, "Finance PDF signed by " + nm) }); }catch(er){}
+        FD.busy = false; FD.modal = null; fdModal(); await fdRefresh(d.job_id, d.store);
+        toast(fdDocsFor(d.job_id).some(x => x.id === d.id && x.status !== "needs") ? "Signed ✓" : "Signature sent. It will show in a moment.");
+      }catch(ex){ FD.busy = false; fdModal(); toast(/need_sig|need_pass/.test((ex && ex.message) || "") ? fdErr(ex) : "Couldn’t save the signature (connection). Your signature is still here. Tap Sign again.", true); }
+      return;
+    }
+    if (a === "fd-del"){
+      const d = FD.docs.find(x => x.id === t.dataset.id); if (!d) return;
+      if (FD.delAsk !== d.id){ FD.delAsk = d.id; fdRedraw(true); setTimeout(() => { if (FD.delAsk === d.id){ FD.delAsk = null; fdRedraw(true); } }, 5000); return; }
+      FD.delAsk = null;
+      await fdCall("ts_fd_del", { tok: fdTok(d.store), did: d.id });
+      const j = S.jobs.find(x => x.id === d.job_id); if (j) try{ await api.update(j.id, { log: addLog(j, "Finance PDF deleted (" + d.name + ")") }); }catch(er){}
+      toast("PDF deleted"); await fdRefresh(d.job_id, d.store); return;
+    }
+    if (a === "fd-override"){
+      const j = jobOf(); if (!j || S.role !== "area") return;
+      const why = String((document.getElementById("fdWhy") || {}).value || "").trim();
+      if (!why){ toast("Type a reason for the override.", true); document.getElementById("fdWhy")?.focus(); return; }
+      t.disabled = true;
+      const { error } = await secureRpc("ts_fd_override", { tok: S.amTok, job: j.id, who: fdMe(), why }); if (error) throw error;
+      try{ await api.update(j.id, { log: addLog(j, "Area manager override: " + why) }); }catch(er){}
+      toast("Override saved. The car can be marked delivered."); await fdRefresh(j.id, j.store); return;
+    }
+    if (a === "fd-inv"){
+      const j = jobOf(); if (!j || !fdCanSign() || FD.busy) return;
+      const no = String((document.getElementById("fdInvNo") || {}).value || "").trim();
+      if (fdInvNumReq(j.store) && !no){ toast("Type the invoice # first.", true); document.getElementById("fdInvNo")?.focus(); return; }
+      const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.setAttribute("capture", "environment"); inp.style.display = "none";
+      inp.onchange = async () => {
+        const f = (inp.files || [])[0]; inp.remove(); if (!f) return;
+        FD.busy = true; FD.upMsg = "Preparing photo…"; fdRedraw(true);
+        let img;
+        try{ img = await fdShrinkInv(f); }catch(ex){ FD.busy = false; FD.upMsg = ""; fdRedraw(true); toast("Couldn’t read that photo. Take it again.", true); return; }
+        FD.busy = false;
+        FD.pendInv[j.id] = { pid: fdUuid(), img, no };   // kept on the phone until the server confirms
+        await fdSaveInv(j);
+      };
+      document.body.appendChild(inp); inp.click(); return;
+    }
+    if (a === "fd-inv-open"){
+      const car = S.sheet && S.jobs.find(x => x.id === S.sheet.id), i = (car ? fdInvFor(car.id) : []).find(x => x.id === t.dataset.id) || {};
+      const sr = FD.s.rows.find(r => (r.inv || []).some(x => x.id === t.dataset.id)), si = sr ? sr.inv.find(x => x.id === t.dataset.id) : null;
+      const no = i.invoice_no || (si && si.invoice_no) || "";
+      fdShowInv(t.dataset.id, i.store || (sr && sr.store) || (car && car.store) || "*", (sr ? "#" + sr.stock + " · " : "") + (no ? "Invoice #" + no : "Invoice")); return;
+    }
+    if (a === "fd-more"){ await fdSearch(true); return; }
+    if (a === "fd-inv-retry"){ const j = jobOf(); if (j) await fdSaveInv(j); return; }
+    if (a === "fd-paper"){
+      const j = jobOf(); if (!j || !fdCanSign()) return;
+      if (!FD.paperAsk[j.id]){ FD.paperAsk[j.id] = true; fdRedraw(true); return; }
+      delete FD.paperAsk[j.id];
+      await api.update(j.id, { invoicePaper: true, log: addLog(j, "No invoice photo: paper copy (print and hand to the correct person)") });
+      toast("Marked paper copy. Print the invoice and hand it to the correct person."); fdRedraw(true); return;
+    }
+    if (a === "fd-redeliver"){
+      const j = jobOf(); if (!j || !fdAddon(j) || !p0().deliver || !S.canWrite) return;
+      const g = await fdGate(j); if (!g.ok) return;
+      await api.update(j.id, Object.assign({ finAddon: false, log: addLog(j, "Finance add-on delivered" + (g.unverified ? " (paperwork check skipped: connection)" : "")) }, g.unverified ? { finUnverified: true } : {}));
+      toast(vehicle(j) + " delivered (finance add-on)");
+      if (S.sheet && S.sheet.id === j.id) closeSheet();
+      return;
+    }
+    if (a === "fd-flag" || a === "fd-inum"){
+      if (S.role !== "area" || FD.saving) return;
+      const id = t.dataset.id;
+      if (a === "fd-flag" && FD.flags[id] !== true && !(FD.fcodes && FD.fcodes[id])){ toast("Set and save a Finance code for " + storeName(id) + " first.", true); return; }
+      FD.saving = true; t.disabled = true;
+      try{
+        if (a === "fd-flag"){ const next = FD.flags[id] !== true; await flagsSave([{ key: "findocs:" + id, enabled: next }]); FD.flags[id] = next; toast("Finance paperwork " + (next ? "on" : "off") + " at " + storeName(id)); }
+        else { const next = FD.inum[id] !== true; await flagsSave([{ key: "invoicenum:" + id, enabled: next }]); FD.inum[id] = next; toast("Invoice # " + (next ? "required" : "optional") + " at " + storeName(id)); }
+      }catch(err){ toast("Couldn't change the switch. Nothing was changed. Try again.", true); }
+      FD.saving = false; render(true); return;
+    }
+    if (a === "fd-fcode"){
+      if (S.role !== "area" || FD.saving) return;
+      const id = t.dataset.id, inp = document.querySelector('[data-fcode="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]'), v = String((inp || {}).value || "").trim();
+      if (!v && FD.flags[id] === true){ toast("Turn Finance paperwork off for this store before removing its Finance code.", true); return; }
+      FD.saving = true; t.disabled = true;
+      try{
+        const { error } = await secureRpc("ts_fcode_set", { tok: S.amTok, st: id, code: v }); if (error) throw error;
+        FD.fcodes = Object.assign({}, FD.fcodes); if (v) FD.fcodes[id] = v; else delete FD.fcodes[id];
+        toast("Finance code " + (v ? "saved" : "removed") + " for " + storeName(id));
+      }catch(err){ toast(fdErr(err), true); }
+      FD.saving = false; render(true); return;
+    }
+  }catch(err){ console.warn("Finance paperwork:", err); toast(fdErr(err), true); }
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape" && FD.modal){ FD.modal = null; fdModal(); e.stopImmediatePropagation(); } }, true);
+
 /* --- Setup --- */
 function corpPinField(){
   try{
@@ -3448,7 +4202,7 @@ function viewSettings(){
       products().map(p => '<span class="pill" style="font-size:15px;padding:6px 6px 6px 12px">' + esc(p) + ' <button class="x" style="width:28px;height:28px;font-size:16px" data-action="del-prod" data-p="' + esc(p) + '" aria-label="Remove ' + esc(p) + '">×</button></span>').join("") +
       '</div><form class="set-item" data-form="add-prod"><input class="input" name="label" placeholder="Add a product" required><button class="btn primary" type="submit">Add</button></form></div>' +
     '<div class="panel"><h3 style="font-size:22px">Setting up a shop TV</h3><p class="muted" style="margin-bottom:0">On the TV’s browser or a cheap stick PC, open this board, choose <b>Detail shop</b>, enter that store’s code, then tap <b>TV mode</b> and <b>Turn on chime</b>. It remembers everything after that.</p></div>' +
-    reviewsSwitchPanel() + usedSwitchPanel() + loanerSwitchPanel() + dpSwitchPanel() + alertsPanel() + vsSetupPanel() + '<div class="panel"><h3 style="font-size:22px">Housekeeping</h3><p class="muted">Delivered units older than 90 days can be cleared to keep the board fast. Everything from the last 90 days stays for the View store averages.</p><button class="btn" data-action="cleanup">Clear old delivered units</button></div></div>';
+    reviewsSwitchPanel() + usedSwitchPanel() + loanerSwitchPanel() + dpSwitchPanel() + fdSwitchPanel() + alertsPanel() + vsSetupPanel() + '<div class="panel"><h3 style="font-size:22px">Housekeeping</h3><p class="muted">Delivered units older than 90 days can be cleared to keep the board fast. Everything from the last 90 days stays for the View store averages.</p><button class="btn" data-action="cleanup">Clear old delivered units</button></div></div>';
 }
 
 /* --- TV remote: the Back button closes pop-ups ---
@@ -3522,10 +4276,11 @@ function renderSheet(){
       (!jobStopped(j) ? '<div><dt>On board</dt><dd>' + esc(fmtDur(jobOnBoard(j, now))) + '</dd></div>' : "") +
       (jobStopped(j) ? '<div><dt>Turn time</dt><dd>' + esc(fmtDur(jobTurn(j))) + '</dd></div>' : "") + '</dl>' +
       (j.notes ? '<p style="margin:12px 0 0"><b>Notes:</b> ' + esc(j.notes) + '</p>' : "") + '</div>' +
-    jobKeysSec(j, p, w) + statusSec + tvCloseBtn("close") + dpSlot("job", dpItem("job", j.id)) + reviewSection(j) + prodSec + editSec +
+    jobKeysSec(j, p, w) + (fdAddon(j) && fdOn(j.store) ? "" : statusSec) + tvCloseBtn("close") + fdSlot(j) + dpSlot("job", dpItem("job", j.id)) + reviewSection(j) + prodSec + editSec +
     '<div class="sec"><h3>Activity</h3><ul class="log">' + (j.log || []).slice().reverse().slice(0, 12).map(l => '<li><b>' + esc(l.a) + '</b> by ' + esc(l.by) + ', ' + esc(fmtTime(l.t)) + '</li>').join("") + '</ul></div>' +
     delSec + '</div></div>';
   const sh = root.querySelector(".sheet"); sh.scrollTop = keepScroll;
+  if (S.sheet.focus === "fd" && !S.sheet.focused){ S.sheet.focused = true; root.querySelector('[id^="fdSec-"]')?.scrollIntoView({block:"center"}); }
   if (S.sheet.focus === "products" && !S.sheet.focused){ S.sheet.focused = true; root.querySelector("#prodSec")?.scrollIntoView({block:"center"}); }
   if (S.sheet.focus === "review" && !S.sheet.focused){ S.sheet.focused = true; root.querySelector("#rvSec")?.scrollIntoView({block:"center"}); }
 }
@@ -3534,7 +4289,11 @@ function closeSheet(){ const id = S.sheet && S.sheet.id; S.sheet = null; $("#she
 function addLog(j, a){ return (j.log || []).concat([{ t: Date.now(), by: S.me || ROLES[S.role].label, a }]).slice(-30); }
 async function setStatus(j, to){
   if (j.status === to) return;
-  const patch = { status: to, log: addLog(j, "Moved to " + STATUS[to]) };
+  // Finance paperwork (only at stores where it's ON): unsigned PDFs block Delivered.
+  let fdg = { ok: true };
+  if (to === "delivered" && typeof fdGate === "function"){ fdg = await fdGate(j); if (!fdg.ok) return; }
+  const patch = { status: to, log: addLog(j, "Moved to " + STATUS[to] + (fdg.unverified ? " (paperwork check skipped: connection)" : "")) };
+  if (fdg.unverified) patch.finUnverified = true;
   if (j.noKeys && (to === "ready" || to === "delivered")){ Object.assign(patch, jobKeysPatch(j, Date.now())); patch.log = addLog(j, "Moved to " + STATUS[to] + " (No keys cleared, clock resumed first)"); }
   if (to === "working" && !j.startedAt) patch.startedAt = Date.now();
   if (to === "ready") patch.readyAt = Date.now();
@@ -3605,7 +4364,7 @@ document.addEventListener("click", async e => {
     case "move-start": S.moving = true; S.releasing = false; render(true); break;
     case "move-cancel": S.moving = false; render(true); break;
     case "pick-role": S.role = t.dataset.role; LS.set("role", S.role); S.view = null; S.skipName = false; render(true); break;
-    case "switch-role": S.role = null; S.unlock = null; LS.set("unlock", null); S.amTok = null; LS.set("amTok", null); S.corpTok = null; LS.set("corpTok", null); S.secrets = null; S.releasing = false; LS.set("role", null); S.tv = false; render(true); break;
+    case "switch-role": if (typeof fdSetPass === "function") fdSetPass(null); S.role = null; S.unlock = null; LS.set("unlock", null); S.amTok = null; LS.set("amTok", null); S.corpTok = null; LS.set("corpTok", null); S.secrets = null; S.releasing = false; LS.set("role", null); S.tv = false; render(true); break;
     case "pick-store": setUnlock(t.dataset.store); render(true); break;
     case "tab": if (S.vsPreview){ S.vsPreview = null; if (S.vsBack) S.store = S.vsBack; } S.view = t.dataset.tab; S.addDone = null; render(true); window.scrollTo(0,0); break;
     case "filter": S.filter = t.dataset.f; render(true); break;
@@ -3743,7 +4502,7 @@ document.addEventListener("submit", async e => {
     if (!ok){ codeTries++; if (codeTries >= 5){ codeTries = 0; codeWaitUntil = Date.now() + 60000; } err.innerHTML = '<div class="err-msg" role="alert">That code didn’t match. Check with your new manager.</div>'; f.code.value = ""; f.code.focus(); return; }
     codeTries = 0;
     if (ok === S.lock){ err.innerHTML = '<div class="err-msg" role="alert">This device is already at ' + esc(storeName(ok)) + '.</div>'; return; }
-    S.lock = ok; LS.set("lock", ok); S.store = ok; LS.set("store", ok); S.moving = false;
+    S.lock = ok; LS.set("lock", ok); S.store = ok; LS.set("store", ok); S.moving = false; LS.set("fdPass", null);   // paperwork pass belonged to the old store
     try{ sessionStorage.setItem("movedTo", storeName(ok)); }catch(e3){}
     location.reload();   // fresh start so only the new store's cars load
     return;
