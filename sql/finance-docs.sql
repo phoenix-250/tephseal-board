@@ -67,6 +67,7 @@ create table if not exists public.finance_docs (
   constraint fd_pdf_ok check (length(pdf) <= 5600000 and pdf ~ '^data:application/pdf;base64,[A-Za-z0-9+/=]+$'),
   constraint fd_sig_ok check (sig is null or (length(sig) <= 300000 and sig ~ '^data:image/png;base64,[A-Za-z0-9+/=]+$'))
 );
+alter table public.finance_docs add column if not exists sig_place jsonb;   -- where the signer tapped (page + spot)
 create index if not exists finance_docs_job on public.finance_docs (job_id);
 create index if not exists finance_docs_store_at on public.finance_docs (store, created_at desc);
 alter table public.finance_docs enable row level security;
@@ -241,7 +242,7 @@ begin
   select * into d from finance_docs where id = did;
   if d.id is null then return null; end if;
   perform ts_fd_role(tok, d.store);
-  return jsonb_build_object('pdf', d.pdf, 'sig', d.sig, 'name', d.name, 'signer', d.signer, 'signed_at', d.signed_at, 'status', d.status);
+  return jsonb_build_object('pdf', d.pdf, 'sig', d.sig, 'name', d.name, 'signer', d.signer, 'signed_at', d.signed_at, 'status', d.status, 'place', d.sig_place);
 end $$;
 
 -- One invoice photo.
@@ -388,7 +389,8 @@ begin
 end $$;
 
 -- ---------- anyone at the store (not corporate): sign ----------
-create or replace function public.ts_fd_sign(tok text, did uuid, signer_name text, sig_png text, device text)
+-- place = where the signer tapped: {"page":0,"fx":..,"fy":..,"wf":..,"x":..,"y":..,"w":..,"rot":0} (or null = signature page only)
+create or replace function public.ts_fd_sign(tok text, did uuid, signer_name text, sig_png text, device text, place jsonb)
 returns void language plpgsql security definer set search_path = public as $$
 declare d finance_docs; r text;
 begin
@@ -398,11 +400,22 @@ begin
   if r = 'corp' then raise exception 'need_pass'; end if;
   if d.status <> 'needs' then return; end if;            -- already signed: nothing to do
   if coalesce(trim(signer_name), '') = '' or coalesce(sig_png, '') = '' then raise exception 'need_sig'; end if;
+  if place is not null and (jsonb_typeof(place) <> 'object' or length(place::text) > 400
+      or jsonb_typeof(place->'page') <> 'number' or jsonb_typeof(place->'x') <> 'number' or jsonb_typeof(place->'y') <> 'number'
+      or jsonb_typeof(place->'w') <> 'number' or (place->>'page')::numeric < 0 or (place->>'w')::numeric <= 0) then
+    raise exception 'bad_place';
+  end if;
   update finance_docs set status = 'signed', signer = left(trim(signer_name), 60), signer_role = r,
-    signer_device = left(coalesce(device, ''), 200), sig = sig_png, signed_at = now()
+    signer_device = left(coalesce(device, ''), 200), sig = sig_png, signed_at = now(), sig_place = place
   where id = did;
   perform ts_fd_mark(d.job_id);
 end $$;
+
+-- older pages without placement still work (signature goes on the signature page)
+create or replace function public.ts_fd_sign(tok text, did uuid, signer_name text, sig_png text, device text)
+returns void language sql security definer set search_path = public as $$
+  select public.ts_fd_sign(tok, did, signer_name, sig_png, device, null::jsonb);
+$$;
 
 -- ---------- area manager: override (deliver without a signature) ----------
 create or replace function public.ts_fd_override(tok text, job text, who text, why text)
@@ -531,7 +544,7 @@ grant execute on function
   public.ts_fd_list(text, text, timestamptz), public.ts_fd_get(text, uuid), public.ts_inv_get(text, uuid),
   public.ts_fd_up_part(text, uuid, text, int, text), public.ts_fd_up_done(text, uuid, text, text, text, int, text),
   public.ts_fd_job(text, text), public.ts_fd_search(text, text, text, int, text, int, int), public.ts_fd_usage(text),
-  public.ts_fd_sign(text, uuid, text, text, text),
+  public.ts_fd_sign(text, uuid, text, text, text), public.ts_fd_sign(text, uuid, text, text, text, jsonb),
   public.ts_fd_override(text, text, text, text), public.ts_fd_del(text, uuid),
   public.ts_inv_add(text, uuid, text, text, text, text), public.ts_inv_del(text, uuid),
   public.ts_fd_catch(text, timestamptz), public.ts_fcodes_get(text), public.ts_fcode_set(text, text, text)
