@@ -505,6 +505,12 @@ main[data-view="view"]{ max-width:1800px; }
 .fd-over{ display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; margin:8px 0; padding:10px; border:1px dashed var(--line); border-radius:10px; } .fd-over .field{ flex:1; min-width:180px; }
 .fd-pages{ margin-top:10px; display:grid; gap:10px; max-height:60vh; overflow:auto; background:#e9edf2; padding:8px; border-radius:10px; }
 .fd-page{ width:100%; height:auto; background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.2); }
+.fd-pg{ position:relative; } .fd-pages.signing .fd-pg{ cursor:crosshair; }
+.fd-ov{ position:absolute; pointer-events:none; } .fd-ov img{ display:block; width:100%; height:auto; } .fd-ov.pending{ outline:2px dashed #0E7C86; outline-offset:2px; background:rgba(14,124,134,.06); }
+.fd-ov-t{ font:600 clamp(8px,1.3vw,12px)/1.2 system-ui,sans-serif; color:#13202D; white-space:nowrap; }
+.fd-sign-bar{ position:sticky; bottom:0; background:var(--surface); display:flex; gap:10px; align-items:center; flex-wrap:wrap; justify-content:space-between; border-top:1px solid var(--line); }
+.fd-scan-cv{ display:block; max-width:100%; margin:0 auto; touch-action:none; border-radius:8px; }
+.fd-scan-out{ display:block; width:100%; max-height:62vh; object-fit:contain; background:#e9edf2; border-radius:8px; box-shadow:0 1px 4px rgba(0,0,0,.2); }
 .fd-pad{ width:100%; height:auto; aspect-ratio:900/260; background:#fff; border:2px dashed var(--line); border-radius:10px; touch-action:none; }
 .fd-modal{ z-index:60; }
 .fd-search{ display:grid; gap:10px; } .fd-search #fdQ{ font-size:18px; }
@@ -3792,128 +3798,388 @@ async function fdPdfLib(){
 }
 function fdB64(dataUrl){ const b = atob(dataUrl.split(",")[1] || ""), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
 function fdBlobUrl(dataUrl, type){ return URL.createObjectURL(new Blob([fdB64(dataUrl)], { type })); }
+// Date + time stamp in Utah time, e.g. 12/08/2026 3:42 PM
+function fdStampTime(t){ try{ return new Date(t).toLocaleString("en-US", { timeZone: "America/Denver", month: "2-digit", day: "2-digit", year: "numeric", hour: "numeric", minute: "2-digit" }).replace(",", ""); }catch(e){ return new Date(t).toLocaleString(); } }
 // Draw every page as an image (iPhone Safari only shows page 1 of a PDF inside a page).
-async function fdRenderPages(dataUrl, box){
+// Each page sits in a box so a signature can be placed on it; page sizes are kept for exact placement.
+async function fdRenderPages(dataUrl, box, m){
   const lib = await fdPdfJs();
   const pdf = await lib.getDocument({ data: fdB64(dataUrl) }).promise;
   const w = Math.min(900, box.clientWidth || 600);
+  m.vps = [];
   for (let n = 1; n <= Math.min(pdf.numPages, 30); n++){
     const pg = await pdf.getPage(n), v1 = pg.getViewport({ scale: 1 }), sc = (w / v1.width) * Math.min(2, window.devicePixelRatio || 1), vp = pg.getViewport({ scale: sc });
+    const wrap = document.createElement("div"); wrap.className = "fd-pg"; wrap.dataset.page = String(n - 1);
     const c = document.createElement("canvas"); c.width = vp.width; c.height = vp.height; c.className = "fd-page";
     await pg.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
-    box.appendChild(c);
+    if (FD.modal !== m) return;   // closed meanwhile
+    wrap.appendChild(c); box.appendChild(wrap);
+    m.vps[n - 1] = { vp, rot: ((vp.rotation % 360) + 360) % 360, dispW: v1.width };   // dispW = page width as shown, in PDF points
   }
-  if (pdf.numPages > 30){ const p = document.createElement("p"); p.className = "muted"; p.textContent = "Showing the first 30 pages. Tap Open full PDF for the rest."; box.appendChild(p); }
+  if (pdf.numPages > 30){ const p = document.createElement("p"); p.className = "muted"; p.textContent = "Showing the first 30 pages. Tap Open / print for the rest."; box.appendChild(p); }
+  m.pagesOk = true; fdOverlay();
+}
+// Where the signature goes, from a tap on the page (fx, fy = 0..1 across / down the page as shown).
+function fdPlaceAt(m, page, fx, fy){
+  const v = m.vps && m.vps[page]; if (!v) return null;
+  const wf = m.scale || 0.3;
+  const [x, y] = v.vp.convertToPdfPoint(fx * v.vp.width, fy * v.vp.height);
+  return { page, fx, fy, wf, x, y, w: wf * v.dispW, rot: v.rot };
+}
+// Show the signature + date on the page where it will be stamped (sign preview, and signed docs in the viewer).
+function fdOverlay(){
+  const m = FD.modal; if (!m || !m.data) return;
+  document.querySelectorAll("#fdPages .fd-ov").forEach(e => e.remove());
+  const signed = m.data.status === "signed";
+  const pl = signed ? m.data.place : m.place, sig = signed ? m.data.sig : m.sigPreview;
+  if (!pl || !sig) return;
+  const wrap = document.querySelector('#fdPages .fd-pg[data-page="' + pl.page + '"]'); if (!wrap) return;
+  const nm = signed ? (m.data.signer || "") : String((document.getElementById("fdName") || {}).value || "").trim();
+  const when = fdStampTime(signed ? m.data.signed_at : Date.now());
+  const o = document.createElement("div"); o.className = "fd-ov" + (signed ? "" : " pending");
+  o.style.left = ((pl.fx - pl.wf / 2) * 100) + "%"; o.style.width = (pl.wf * 100) + "%"; o.style.top = (pl.fy * 100) + "%";
+  o.innerHTML = '<img alt="" src="' + esc(sig) + '"><div class="fd-ov-t">' + esc(nm ? nm + " · " : "") + esc(when) + '</div>';
+  wrap.appendChild(o);
+  const im = o.querySelector("img"), fix = () => { o.style.top = "calc(" + (pl.fy * 100) + "% - " + (im.offsetHeight / 2) + "px)"; };
+  if (im.complete) fix(); else im.onload = fix;
+}
+// Stamp math for pdf-lib: the signature's center is (x, y) in PDF points; keep it upright on rotated pages.
+function fdStampGeo(pl, w, h){
+  const R = { 0: [[1, 0], [0, 1]], 90: [[0, 1], [-1, 0]], 180: [[-1, 0], [0, -1]], 270: [[0, -1], [1, 0]] }[pl.rot || 0] || [[1, 0], [0, 1]];
+  const [dR, dU] = R, at = (ox, oy) => ({ x: pl.x + ox * dR[0] + oy * dU[0], y: pl.y + ox * dR[1] + oy * dU[1] });
+  return { at, rot: pl.rot || 0 };
+}
+// Build the signed copy: signature + "name · date time" stamped where the signer tapped, plus a signature record page.
+// The original PDF stored in the database is never changed.
+async function fdSignedBytes(d, name){
+  const L = await fdPdfLib();
+  const doc = await L.PDFDocument.load(fdB64(d.pdf), { ignoreEncryption: true });
+  const f = await doc.embedFont(L.StandardFonts.Helvetica);
+  const im = d.sig ? await doc.embedPng(fdB64(d.sig)) : null;
+  const when = d.signed_at ? fdStampTime(d.signed_at) : "";
+  if (d.status === "signed" && im && d.place && d.place.page < doc.getPageCount()){
+    const pl = d.place, pg = doc.getPage(pl.page), w = pl.w, h = w * im.height / im.width, g = fdStampGeo(pl, w, h), fs = Math.max(6, Math.min(11, w * 0.07));
+    const o = g.at(-w / 2, -h / 2); pg.drawImage(im, { x: o.x, y: o.y, width: w, height: h, rotate: L.degrees(g.rot) });
+    const t = g.at(-w / 2, -h / 2 - fs * 1.2); pg.drawText(String(d.signer || "") + " · " + when, { x: t.x, y: t.y, size: fs, font: f, color: L.rgb(0.07, 0.13, 0.18), rotate: L.degrees(g.rot) });
+  }
+  const pg = doc.addPage([612, 792]);
+  pg.drawText("Teph Seal signature record", { x: 50, y: 720, size: 20, font: f });
+  pg.drawText("Document: " + String(name || ""), { x: 50, y: 690, size: 12, font: f });
+  if (d.status === "signed"){
+    pg.drawText("Signed by: " + String(d.signer || ""), { x: 50, y: 670, size: 12, font: f });
+    pg.drawText("Signed: " + when + " (Mountain time)", { x: 50, y: 650, size: 12, font: f });
+    if (d.place) pg.drawText("Signature placed on page " + (d.place.page + 1) + ".", { x: 50, y: 630, size: 12, font: f });
+    if (im){ const s = Math.min(400 / im.width, 130 / im.height); pg.drawImage(im, { x: 50, y: 470, width: im.width * s, height: im.height * s }); }
+  } else pg.drawText("Area manager override (delivered without a signature)", { x: 50, y: 670, size: 12, font: f });
+  return await doc.save();
+}
+function fdFileName(m, extra){
+  const car = S.jobs.find(x => x.id === m.job);
+  return (((car && car.stock ? "#" + car.stock + " " : "") + String(m.name || "paperwork")).replace(/[^\w\- ]+/g, "").trim() || "paperwork") + (extra || "") + ".pdf";
+}
+async function fdPdfUrl(m){
+  if (m.data.status !== "needs"){
+    try{ return { url: URL.createObjectURL(new Blob([await fdSignedBytes(m.data, m.name)], { type: "application/pdf" })), signed: true }; }
+    catch(e){ console.warn("Signed copy:", e); toast("Couldn’t build the signed copy, so this is the original PDF. The signature is shown on screen.", true); }
+  }
+  return { url: fdBlobUrl(m.data.pdf, "application/pdf"), signed: false };
+}
+function fdSave(url, name){ const a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000); }
+async function fdDownload(){
+  const m = FD.modal; if (!m || !m.data) return;
+  const r = await fdPdfUrl(m); fdSave(r.url, fdFileName(m, r.signed ? " (signed)" : ""));
 }
 
 /* ---- view / sign pop-up ---- */
 async function fdOpen(did, mode){
   const d = fdFindDoc(did); if (!d) return;
   const tok = fdTok(d.store); if (!tok) return;
-  FD.modal = { id: did, mode, name: d.name, store: d.store, job: d.job_id, loading: true, data: null };
+  const m = FD.modal = { id: did, mode, name: d.name, store: d.store, job: d.job_id, loading: true, data: null, scale: 0.3 };
   fdModal();
   try{
     const data = await fdCall("ts_fd_get", { tok, did });
     if (!data) throw new Error("missing");
-    if (!FD.modal || FD.modal.id !== did) return;
-    FD.modal.data = data; FD.modal.loading = false; fdModal();
+    if (FD.modal !== m) return;
+    m.data = data; m.loading = false; fdModal();
     const box = document.getElementById("fdPages");
-    if (box) fdRenderPages(data.pdf, box).catch(() => { box.innerHTML = '<p class="muted">Couldn’t show the pages here. Tap <b>Open full PDF</b> to read it.</p>'; });
-  }catch(e){ if (FD.modal){ FD.modal.loading = false; FD.modal.err = true; fdModal(); } }
+    if (box) fdRenderPages(data.pdf, box, m).catch(() => { m.pagesFail = true; box.innerHTML = '<p class="muted" style="padding:10px">Couldn’t show the pages here. Tap <b>Open / print</b> to read it.' + (m.mode === "sign" ? " You can still sign; the signature will go on a signature page at the end." : "") + '</p>'; });
+  }catch(e){ if (FD.modal === m){ m.loading = false; m.err = true; fdModal(); } }
 }
 function fdModal(){
   let root = document.getElementById("fdRoot");
   if (!root){ root = document.createElement("div"); root.id = "fdRoot"; document.body.appendChild(root); }
   const m = FD.modal;
   if (!m){ root.innerHTML = ""; return; }
+  if (m.scan) return fdScanDraw(root, m);
   if (m.img){
-    root.innerHTML = '<div class="backdrop fd-modal" data-action="fd-close-bg"><div class="sheet" role="dialog" aria-modal="true" aria-label="Invoice photo" style="max-width:960px">' +
-      '<div class="sheet-head"><div style="flex:1;min-width:0"><div class="muted">Invoice photo</div><h2>' + esc(m.name || "") + '</h2></div><button class="x" data-action="fd-close" aria-label="Close">×</button></div>' +
-      '<div class="sec">' + (m.loading ? '<p class="muted">Loading…</p>' : m.err ? '<div class="warn-box">Couldn’t load the photo. Check the connection and try again.</div>' :
-        '<a class="btn" href="' + esc(m.img) + '" download="' + esc((m.file || "invoice") + ".jpg") + '">⬇ Download</a><img alt="Invoice" src="' + esc(m.img) + '" style="display:block;width:100%;margin-top:10px;border-radius:8px;background:#fff">') + '</div></div></div>';
+    root.innerHTML = '<div class="backdrop fd-modal" data-action="fd-close-bg"><div class="sheet" role="dialog" aria-modal="true" aria-label="Invoice" style="max-width:960px">' +
+      '<div class="sheet-head"><div style="flex:1;min-width:0"><div class="muted">Invoice</div><h2>' + esc(m.name || "") + '</h2></div><button class="x" data-action="fd-close" aria-label="Close">×</button></div>' +
+      '<div class="sec">' + (m.loading ? '<p class="muted">Loading…</p>' : m.err ? '<div class="warn-box">Couldn’t load the invoice. Check the connection and try again.</div>' :
+        '<div class="row" style="gap:8px"><button class="btn" data-action="fd-inv-print">🖨 Open / print</button><button class="btn" data-action="fd-inv-pdf">⬇ Download PDF</button></div><img alt="Invoice" src="' + esc(m.img) + '" style="display:block;width:100%;margin-top:10px;border-radius:8px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.2)">') + '</div></div></div>';
     return;
   }
-  const signed = m.data && m.data.status !== "needs";
-  let h = '<div class="backdrop fd-modal" data-action="fd-close-bg"><div class="sheet" role="dialog" aria-modal="true" aria-label="Finance paperwork" style="max-width:960px">' +
+  const signed = m.data && m.data.status !== "needs", signing = m.mode === "sign" && m.data && !signed && fdCanSign();
+  let h = '<div class="backdrop fd-modal"' + (signing ? "" : ' data-action="fd-close-bg"') + '><div class="sheet" role="dialog" aria-modal="true" aria-label="Finance paperwork" style="max-width:960px">' +
     '<div class="sheet-head"><div style="flex:1;min-width:0"><div class="muted">Finance paperwork</div><h2>' + esc(m.name) + '</h2></div><button class="x" data-action="fd-close" aria-label="Close">×</button></div>';
   if (m.loading) h += '<div class="sec"><p class="muted">Loading the PDF…</p></div>';
   else if (m.err) h += '<div class="sec"><div class="warn-box">Couldn’t open this PDF. Check the connection and try again.</div></div>';
-  else {
+  else if (signing){
+    h += '<div class="sec"><h3>① Sign with your finger</h3>' +
+      '<canvas id="fdPad" class="fd-pad" width="900" height="260"></canvas><div class="row" style="margin:8px 0"><button class="btn" data-action="fd-clear">Clear</button></div>' +
+      '<label class="field"><span>Your name <em>*</em></span><input class="input" id="fdName" maxlength="60" autocomplete="name" value="' + esc(S.me || "") + '"></label></div>' +
+      '<div class="sec"><h3>② Tap the page where your signature goes</h3><p class="muted" style="margin:0 0 8px">Read every page, then tap the signature line. The date and time are added under your signature. Tap again to move it.</p>' +
+      '<div class="row" style="gap:8px"><button class="btn" data-action="fd-size" data-d="-1">− Smaller</button><button class="btn" data-action="fd-size" data-d="1">+ Bigger</button><button class="btn" data-action="fd-openfull">🖨 Open / print</button></div>' +
+      '<div id="fdPages" class="fd-pages signing"></div></div>' +
+      '<div class="sec fd-sign-bar"><span id="fdPlaceMsg" class="muted">Sign above, then tap the page.</span><button class="btn primary big" id="fdSignBtn" data-action="fd-sign-save">Sign</button></div>';
+  } else {
     h += '<div class="sec"><div class="row" style="gap:8px"><button class="btn" data-action="fd-openfull">🖨 Open / print</button>' + (signed ? '<button class="btn" data-action="fd-download">⬇ Download signed copy</button>' : '<button class="btn" data-action="fd-download">⬇ Download</button>') + '</div>' +
       '<div id="fdPages" class="fd-pages"></div></div>';
-    if (signed && m.data.sig) h += '<div class="sec"><h3>Signature</h3><img alt="Signature" src="' + esc(m.data.sig) + '" style="max-width:320px;background:#fff;border:1px solid var(--line);border-radius:8px"><p class="muted">' + esc(m.data.signer || "") + (m.data.signed_at ? ", " + esc(fmtTime(new Date(m.data.signed_at).getTime())) : "") + '</p></div>';
-    if (m.mode === "sign" && !signed && fdCanSign())
-      h += '<div class="sec"><h3>Sign here</h3><p class="muted" style="margin:0 0 8px">Scroll through every page above first. Sign with your finger in the box.</p>' +
-        '<canvas id="fdPad" class="fd-pad" width="900" height="260"></canvas><div class="row" style="margin:8px 0"><button class="btn" data-action="fd-clear">Clear</button></div>' +
-        '<label class="field"><span>Your name <em>*</em></span><input class="input" id="fdName" maxlength="60" autocomplete="name" value="' + esc(S.me || "") + '"></label>' +
-        '<button class="btn primary big" data-action="fd-sign-save"' + (FD.busy ? " disabled" : "") + '>' + (FD.busy ? "Saving…" : "Sign") + '</button></div>';
+    if (signed && m.data.sig) h += '<div class="sec"><h3>Signature</h3><img alt="Signature" src="' + esc(m.data.sig) + '" style="max-width:320px;background:#fff;border:1px solid var(--line);border-radius:8px"><p class="muted">' + esc(m.data.signer || "") + (m.data.signed_at ? " · " + esc(fdStampTime(m.data.signed_at)) : "") + (m.data.place ? " · on page " + (m.data.place.page + 1) : "") + '</p></div>';
   }
   root.innerHTML = h + '</div></div>';
   fdPadWire();
+}
+function fdPlaceMsg(){
+  const m = FD.modal, el = document.getElementById("fdPlaceMsg"); if (!m || !el) return;
+  el.textContent = m.place ? "Signature goes on page " + (m.place.page + 1) + ". Tap the page again to move it." : m.pagesFail ? "Pages couldn’t be shown; the signature will go on a signature page." : "Sign above, then tap the page where it goes.";
 }
 function fdPadWire(){
   const c = document.getElementById("fdPad"); if (!c || c.dataset.wired) return; c.dataset.wired = "1";
   const x = c.getContext("2d"); x.lineWidth = 4; x.lineCap = "round"; x.lineJoin = "round"; x.strokeStyle = "#13202D";
   let down = false, last = null; c.dataset.ink = "";
   const pt = e => { const r = c.getBoundingClientRect(); return { x: (e.clientX - r.left) * c.width / r.width, y: (e.clientY - r.top) * c.height / r.height }; };
+  const done = () => { if (!down) return; down = false; const m = FD.modal; if (m && m.place && c.dataset.ink){ m.sigPreview = fdSigPng(c); fdOverlay(); } };
   c.addEventListener("pointerdown", e => { e.preventDefault(); down = true; last = pt(e); try{ c.setPointerCapture(e.pointerId); }catch(er){} });
   c.addEventListener("pointermove", e => { if (!down) return; e.preventDefault(); const p = pt(e); x.beginPath(); x.moveTo(last.x, last.y); x.lineTo(p.x, p.y); x.stroke(); last = p; c.dataset.ink = "1"; });
-  ["pointerup", "pointercancel", "pointerleave"].forEach(ev => c.addEventListener(ev, () => { down = false; }));
+  ["pointerup", "pointercancel", "pointerleave"].forEach(ev => c.addEventListener(ev, done));
 }
-// Signed copy: the original PDF is never changed; a signature page is added only to the downloaded copy.
-async function fdDownload(){
-  const m = FD.modal; if (!m || !m.data) return;
-  const car = S.jobs.find(x => x.id === m.job);
-  const safe = ((car && car.stock ? "#" + car.stock + " " : "") + String(m.name || "paperwork")).replace(/[^\w\- ]+/g, "").trim() || "paperwork";
-  let url = null, name = safe + ".pdf";
-  if (m.data.status !== "needs"){
-    try{
-      const L = await fdPdfLib();
-      const doc = await L.PDFDocument.load(fdB64(m.data.pdf), { ignoreEncryption: true });
-      const pg = doc.addPage([612, 792]), f = await doc.embedFont(L.StandardFonts.Helvetica);
-      pg.drawText("Teph Seal signature page", { x: 50, y: 720, size: 20, font: f });
-      pg.drawText("Document: " + String(m.name || ""), { x: 50, y: 690, size: 12, font: f });
-      if (m.data.status === "signed"){
-        pg.drawText("Signed by: " + String(m.data.signer || ""), { x: 50, y: 670, size: 12, font: f });
-        pg.drawText("Signed at: " + new Date(m.data.signed_at).toLocaleString(), { x: 50, y: 650, size: 12, font: f });
-        if (m.data.sig){ const im = await doc.embedPng(fdB64(m.data.sig)), s = Math.min(400 / im.width, 130 / im.height); pg.drawImage(im, { x: 50, y: 490, width: im.width * s, height: im.height * s }); }
-      } else pg.drawText("Area manager override (delivered without a signature)", { x: 50, y: 670, size: 12, font: f });
-      url = URL.createObjectURL(new Blob([await doc.save()], { type: "application/pdf" })); name = safe + " (signed).pdf";
-    }catch(e){ console.warn("Signed copy:", e); toast("Couldn’t build the signed copy, so this is the original PDF. The signature is shown on screen.", true); }
-  }
-  if (!url) url = fdBlobUrl(m.data.pdf, "application/pdf");
-  const a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
+// The signature, trimmed to the ink and with a see-through background so it sits on the form's line.
+function fdSigPng(c){
+  const x = c.getContext("2d"), W = c.width, H = c.height, d = x.getImageData(0, 0, W, H).data;
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y++) for (let i = 0; i < W; i++){ if (d[(y * W + i) * 4 + 3] > 20){ if (i < x0) x0 = i; if (i > x1) x1 = i; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
+  if (x1 < 0){ x0 = 0; y0 = 0; x1 = W - 1; y1 = H - 1; }
+  const pad = 6; x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(W - 1, x1 + pad); y1 = Math.min(H - 1, y1 + pad);
+  const cw = x1 - x0 + 1, ch = y1 - y0 + 1, s = Math.min(1, 600 / cw);
+  const o = document.createElement("canvas"); o.width = Math.max(1, Math.round(cw * s)); o.height = Math.max(1, Math.round(ch * s));
+  o.getContext("2d").drawImage(c, x0, y0, cw, ch, 0, 0, o.width, o.height);
+  return o.toDataURL("image/png");
 }
+document.addEventListener("click", e => {
+  const wrap = e.target.closest && e.target.closest("#fdPages.signing .fd-pg"); if (!wrap) return;
+  const m = FD.modal, pad = document.getElementById("fdPad"); if (!m || !pad) return;
+  if (!pad.dataset.ink){ toast("Sign in the box first, then tap the page.", true); pad.scrollIntoView({ block: "center" }); return; }
+  const cv = wrap.querySelector("canvas"), r = cv.getBoundingClientRect();
+  const fx = Math.min(0.98, Math.max(0.02, (e.clientX - r.left) / r.width)), fy = Math.min(0.97, Math.max(0.02, (e.clientY - r.top) / r.height));
+  m.place = fdPlaceAt(m, +wrap.dataset.page, fx, fy); m.sigPreview = fdSigPng(pad);
+  fdOverlay(); fdPlaceMsg();
+});
+document.addEventListener("input", e => { if (e.target && e.target.id === "fdName" && FD.modal && FD.modal.place) fdOverlay(); });
 
+/* ---- invoice: show, open/print, download as PDF ---- */
 async function fdShowInv(id, store, label){
-  FD.modal = { img: FD.img[id] || null, name: label || "", file: "invoice " + (label || id), loading: !FD.img[id] }; fdModal();
+  FD.modal = { img: FD.img[id] || null, name: label || "", file: label || "invoice", loading: !FD.img[id] }; fdModal();
   if (FD.img[id]) return;
   try{ const data = await fdCall("ts_inv_get", { tok: fdTok(store), pid: id }); if (!data) throw new Error("missing"); FD.img[id] = data; if (FD.modal && FD.modal.loading){ FD.modal.img = data; FD.modal.loading = false; fdModal(); } }
   catch(e){ if (FD.modal){ FD.modal.loading = false; FD.modal.err = true; fdModal(); } }
 }
-// Invoice photos: sharper than damage photos so the invoice # and prices stay readable.
-function fdShrinkInv(file){
-  return new Promise((res, rej) => {
-    const url = URL.createObjectURL(file), im = new Image();
-    const t = setTimeout(() => { URL.revokeObjectURL(url); rej(new Error("photo")); }, 30000);
-    im.onload = () => {
-      clearTimeout(t);
-      try{
-        const max = 1800, sc = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
-        const c = document.createElement("canvas"); c.width = Math.round(im.naturalWidth * sc); c.height = Math.round(im.naturalHeight * sc);
-        const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
-        let q = 0.8, out = c.toDataURL("image/jpeg", q);
-        while (out.length > 850000 && q > 0.35){ q -= 0.1; out = c.toDataURL("image/jpeg", q); }
-        URL.revokeObjectURL(url);
-        if (out.length > 850000 || out.indexOf("data:image/jpeg;base64,") !== 0) return rej(new Error("photo"));
-        res(out);
-      }catch(e){ URL.revokeObjectURL(url); rej(e); }
-    };
-    im.onerror = () => { clearTimeout(t); URL.revokeObjectURL(url); rej(new Error("photo")); };
-    im.src = url;
-  });
+// A scanned invoice as a letter-size PDF page.
+async function fdInvPdf(img){
+  const L = await fdPdfLib(), doc = await L.PDFDocument.create(), im = await doc.embedJpg(fdB64(img));
+  const pw = 612, ph = 792, s = Math.min((pw - 36) / im.width, (ph - 36) / im.height), w = im.width * s, h = im.height * s;
+  doc.addPage([pw, ph]).drawImage(im, { x: (pw - w) / 2, y: (ph - h) / 2, width: w, height: h });
+  return URL.createObjectURL(new Blob([await doc.save()], { type: "application/pdf" }));
 }
+
+/* ---- invoice scanner (camera → find page → straighten → clean → PDF-ready page) ---- */
+/* ---- Invoice scanner: find the page, straighten it, clean it to a white "scanned" look ----
+   Pure functions on {width, height, data(RGBA)} so they're easy to test. No outside libraries. */
+const FDS = {
+  // Find the paper's 4 corners (TL, TR, BR, BL) in a small image. Returns null if no clear page.
+  corners(img){
+    const W = img.width, H = img.height, d = img.data, n = W * H, g = new Uint8Array(n);
+    for (let i = 0; i < n; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
+    // blur a little so text doesn't break the page apart
+    const b = FDS.blur(g, W, H, 2);
+    // Otsu threshold: paper = bright part
+    const hist = new Array(256).fill(0); for (let i = 0; i < n; i++) hist[b[i]]++;
+    let sum = 0; for (let t = 0; t < 256; t++) sum += t * hist[t];
+    let sB = 0, wB = 0, best = 0, thr = 128;
+    for (let t = 0; t < 256; t++){ wB += hist[t]; if (!wB) continue; const wF = n - wB; if (!wF) break; sB += t * hist[t];
+      const mB = sB / wB, mF = (sum - sB) / wF, v = wB * wF * (mB - mF) * (mB - mF); if (v > best){ best = v; thr = t; } }
+    // largest bright region
+    const lab = new Int32Array(n).fill(-1), q = new Int32Array(n); let bestId = -1, bestSize = 0, id = 0;
+    for (let s = 0; s < n; s++){
+      if (lab[s] !== -1 || b[s] <= thr) continue;
+      let h = 0, t = 0; q[t++] = s; lab[s] = id; let size = 0;
+      while (h < t){ const p = q[h++]; size++; const x = p % W, y = (p / W) | 0;
+        if (x > 0 && lab[p - 1] === -1 && b[p - 1] > thr){ lab[p - 1] = id; q[t++] = p - 1; }
+        if (x < W - 1 && lab[p + 1] === -1 && b[p + 1] > thr){ lab[p + 1] = id; q[t++] = p + 1; }
+        if (y > 0 && lab[p - W] === -1 && b[p - W] > thr){ lab[p - W] = id; q[t++] = p - W; }
+        if (y < H - 1 && lab[p + W] === -1 && b[p + W] > thr){ lab[p + W] = id; q[t++] = p + W; } }
+      if (size > bestSize){ bestSize = size; bestId = id; } id++;
+    }
+    if (bestId < 0 || bestSize < n * 0.12) return null;
+    // corners = the region's extreme points along the diagonals
+    let tl = null, tr = null, br = null, bl = null, a = Infinity, bb = -Infinity, c = -Infinity, e = Infinity;
+    for (let p = 0; p < n; p++){ if (lab[p] !== bestId) continue; const x = p % W, y = (p / W) | 0, s1 = x + y, s2 = x - y;
+      if (s1 < a){ a = s1; tl = [x, y]; } if (s1 > bb){ bb = s1; br = [x, y]; } if (s2 > c){ c = s2; tr = [x, y]; } if (s2 < e){ e = s2; bl = [x, y]; } }
+    const quad = [tl, tr, br, bl];
+    // sanity: a real page has a decent area and isn't the whole frame edge-to-edge
+    const area = Math.abs(FDS.area(quad));
+    if (area < n * 0.12) return null;
+    return quad;
+  },
+  area(p){ let s = 0; for (let i = 0; i < 4; i++){ const [x1, y1] = p[i], [x2, y2] = p[(i + 1) % 4]; s += x1 * y2 - x2 * y1; } return s / 2; },
+  blur(g, W, H, r){
+    const t = new Uint8Array(g.length), o = new Uint8Array(g.length), k = 2 * r + 1;
+    for (let y = 0; y < H; y++){ let s = 0; for (let x = -r; x <= r; x++) s += g[y * W + Math.min(W - 1, Math.max(0, x))];
+      for (let x = 0; x < W; x++){ t[y * W + x] = s / k; s += g[y * W + Math.min(W - 1, x + r + 1)] - g[y * W + Math.max(0, x - r)]; } }
+    for (let x = 0; x < W; x++){ let s = 0; for (let y = -r; y <= r; y++) s += t[Math.min(H - 1, Math.max(0, y)) * W + x];
+      for (let y = 0; y < H; y++){ o[y * W + x] = s / k; s += t[Math.min(H - 1, y + r + 1) * W + x] - t[Math.max(0, y - r) * W + x]; } }
+    return o;
+  },
+  // Output size for a quad: keeps the page's real proportions.
+  size(quad, longSide){
+    const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const w = Math.max(dist(quad[0], quad[1]), dist(quad[3], quad[2])), h = Math.max(dist(quad[0], quad[3]), dist(quad[1], quad[2]));
+    const s = longSide / Math.max(w, h); return [Math.max(50, Math.round(w * s)), Math.max(50, Math.round(h * s))];
+  },
+  // Homography from the output rectangle to the photo's quad.
+  homo(W, H, q){
+    const src = [[0, 0], [W, 0], [W, H], [0, H]], A = [], B = [];
+    for (let i = 0; i < 4; i++){ const [x, y] = src[i], [u, v] = q[i];
+      A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); B.push(u); A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); B.push(v); }
+    for (let c = 0; c < 8; c++){ let p = c; for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+      [A[c], A[p]] = [A[p], A[c]]; [B[c], B[p]] = [B[p], B[c]];
+      for (let r = 0; r < 8; r++){ if (r === c) continue; const f = A[r][c] / A[c][c]; for (let k = c; k < 8; k++) A[r][k] -= f * A[c][k]; B[r] -= f * B[c]; } }
+    return B.map((v, i) => v / A[i][i]).concat([1]);
+  },
+  // Straighten: map the photo's quad onto a flat W x H page (bilinear sampling).
+  warp(src, quad, W, H){
+    const h = FDS.homo(W, H, quad), out = new Uint8ClampedArray(W * H * 4), sw = src.width, sh = src.height, sd = src.data;
+    for (let y = 0; y < H; y++){
+      for (let x = 0; x < W; x++){
+        const z = h[6] * x + h[7] * y + h[8], u = (h[0] * x + h[1] * y + h[2]) / z, v = (h[3] * x + h[4] * y + h[5]) / z;
+        const o = (y * W + x) * 4;
+        const x0 = Math.max(0, Math.min(sw - 2, Math.floor(u))), y0 = Math.max(0, Math.min(sh - 2, Math.floor(v))), fx = Math.min(1, Math.max(0, u - x0)), fy = Math.min(1, Math.max(0, v - y0));
+        const i00 = (y0 * sw + x0) * 4, i10 = i00 + 4, i01 = i00 + sw * 4, i11 = i01 + 4;
+        for (let c = 0; c < 3; c++) out[o + c] = (sd[i00 + c] * (1 - fx) + sd[i10 + c] * fx) * (1 - fy) + (sd[i01 + c] * (1 - fx) + sd[i11 + c] * fx) * fy;
+        out[o + 3] = 255;
+      }
+    }
+    return { width: W, height: H, data: out };
+  },
+  // Clean: even out shadows/lighting so the paper is white and the print is crisp.
+  // mode "bw" = black & white scan look, "color" = keeps colors (stamps, highlighter) but whitens paper.
+  clean(img, mode){
+    const W = img.width, H = img.height, d = img.data, n = W * H;
+    // paper brightness map: local max on a coarse grid, then smoothed (ignores the text itself)
+    const cell = Math.max(8, Math.round(Math.max(W, H) / 60)), gw = Math.ceil(W / cell), gh = Math.ceil(H / cell);
+    const chan = mode === "color" ? 3 : 1, bg = [];
+    for (let c = 0; c < chan; c++){
+      const g = new Float32Array(gw * gh);
+      for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++){
+        const vals = [];
+        for (let y = gy * cell; y < Math.min(H, (gy + 1) * cell); y += 2) for (let x = gx * cell; x < Math.min(W, (gx + 1) * cell); x += 2){
+          const i = (y * W + x) * 4; vals.push(chan === 1 ? (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8 : d[i + c]); }
+        vals.sort((a, b) => a - b); g[gy * gw + gx] = vals[Math.floor(vals.length * 0.9)] || 255;   // 90th percentile = paper, not ink
+      }
+      // smooth the grid
+      const s = new Float32Array(gw * gh);
+      for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++){ let t = 0, k = 0;
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++){ const yy = gy + dy, xx = gx + dx; if (yy < 0 || xx < 0 || yy >= gh || xx >= gw) continue; t += g[yy * gw + xx]; k++; }
+        s[gy * gw + gx] = Math.max(40, t / k); }
+      bg.push(s);
+    }
+    const at = (s, x, y) => { const fx = Math.min(gw - 1.001, Math.max(0, x / cell - 0.5)), fy = Math.min(gh - 1.001, Math.max(0, y / cell - 0.5));
+      const x0 = fx | 0, y0 = fy | 0, ax = fx - x0, ay = fy - y0, x1 = Math.min(gw - 1, x0 + 1), y1 = Math.min(gh - 1, y0 + 1);
+      return (s[y0 * gw + x0] * (1 - ax) + s[y0 * gw + x1] * ax) * (1 - ay) + (s[y1 * gw + x0] * (1 - ax) + s[y1 * gw + x1] * ax) * ay; };
+    const out = new Uint8ClampedArray(n * 4);
+    const lv = v => { v = (v - 0.25) / (0.92 - 0.25); v = Math.max(0, Math.min(1, v)); return 255 * Math.pow(v, 1.4); };   // white paper, dark ink
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++){
+      const i = (y * W + x) * 4;
+      if (chan === 1){ const g = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8, v = lv(g / at(bg[0], x, y)); out[i] = out[i + 1] = out[i + 2] = v; }
+      else for (let c = 0; c < 3; c++) out[i + c] = lv(d[i + c] / at(bg[c], x, y));
+      out[i + 3] = 255;
+    }
+    return { width: W, height: H, data: out };
+  }
+};
+
+async function fdScanStart(j, file, no){
+  const m = FD.modal = { scan: { job: j.id, store: j.store, no, step: "load" } }; fdModal();
+  try{
+    let src;
+    try{ src = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+    catch(e){ src = await new Promise((res, rej) => { const u = URL.createObjectURL(file), i = new Image(); i.onload = () => { URL.revokeObjectURL(u); res(i); }; i.onerror = () => { URL.revokeObjectURL(u); rej(new Error("photo")); }; i.src = u; }); }
+    const sw = src.width || src.naturalWidth, sh = src.height || src.naturalHeight, s = Math.min(1, 2400 / Math.max(sw, sh));
+    const full = document.createElement("canvas"); full.width = Math.round(sw * s); full.height = Math.round(sh * s);
+    full.getContext("2d").drawImage(src, 0, 0, full.width, full.height);
+    const ss = 480 / Math.max(full.width, full.height), sm = document.createElement("canvas"); sm.width = Math.round(full.width * ss); sm.height = Math.round(full.height * ss);
+    sm.getContext("2d").drawImage(full, 0, 0, sm.width, sm.height);
+    let q = null; try{ q = FDS.corners(sm.getContext("2d").getImageData(0, 0, sm.width, sm.height)); }catch(e){}
+    const W = full.width, H = full.height;
+    if (q){
+      // pull each corner in a hair so no table edge sneaks into the scan
+      const cx = q.reduce((a, p) => a + p[0], 0) / 4, cy = q.reduce((a, p) => a + p[1], 0) / 4;
+      q = q.map(p => [(p[0] + (cx - p[0]) * 0.006) / ss, (p[1] + (cy - p[1]) * 0.006) / ss]);
+    }
+    if (FD.modal !== m) return;
+    Object.assign(m.scan, { full, quad: q || [[W * 0.05, H * 0.05], [W * 0.95, H * 0.05], [W * 0.95, H * 0.95], [W * 0.05, H * 0.95]], found: !!q, step: "adjust", mode: "color" });
+    fdModal();
+  }catch(e){ FD.modal = null; fdModal(); toast("Couldn’t read that photo. Take it again.", true); }
+}
+function fdScanDraw(root, m){
+  const s = m.scan;
+  let h = '<div class="backdrop fd-modal"><div class="sheet" role="dialog" aria-modal="true" aria-label="Scan invoice" style="max-width:820px">' +
+    '<div class="sheet-head"><div style="flex:1;min-width:0"><div class="muted">Invoice photo</div><h2>' + (s.step === "preview" ? "Looks good?" : "Line up the corners") + '</h2></div><button class="x" data-action="fd-close" aria-label="Close">×</button></div><div class="sec">';
+  if (s.step === "load" || s.step === "work") h += '<p class="muted">' + (s.step === "load" ? "Reading the photo…" : "Straightening and cleaning…") + '</p>';
+  else if (s.step === "adjust") h += '<p class="muted" style="margin:0 0 8px">' + (s.found ? "We found the invoice. Drag a corner if it’s off." : "Drag the 4 corners onto the corners of the invoice.") + '</p>' +
+    '<canvas id="fdScanCv" class="fd-scan-cv"></canvas><div class="row" style="gap:8px;margin-top:10px"><button class="btn" data-action="fd-scan-retake">Retake</button><span class="spacer"></span><button class="btn primary big" data-action="fd-scan-go">Next</button></div>';
+  else h += '<div class="row" style="gap:8px;margin-bottom:8px"><button class="btn' + (s.mode === "color" ? " primary" : "") + '" data-action="fd-scan-mode" data-m="color">Color</button><button class="btn' + (s.mode === "bw" ? " primary" : "") + '" data-action="fd-scan-mode" data-m="bw">Black &amp; white</button></div>' +
+    '<img alt="Scanned invoice" src="' + esc(s.out) + '" class="fd-scan-out">' +
+    '<div class="row" style="gap:8px;margin-top:10px"><button class="btn" data-action="fd-scan-back">Adjust corners</button><button class="btn" data-action="fd-scan-retake">Retake</button><span class="spacer"></span><button class="btn primary big" data-action="fd-scan-save">Save invoice</button></div>';
+  root.innerHTML = h + '</div></div></div>';
+  if (s.step === "adjust") fdScanWire();
+}
+function fdScanWire(){
+  const m = FD.modal, s = m && m.scan, cv = document.getElementById("fdScanCv"); if (!s || !cv) return;
+  const W = s.full.width, H = s.full.height, maxW = Math.min(780, (cv.parentElement.clientWidth || 600)), maxH = Math.max(300, window.innerHeight * 0.6), k = Math.min(maxW / W, maxH / H);
+  cv.width = Math.round(W * k); cv.height = Math.round(H * k); cv.style.width = cv.width + "px"; cv.style.height = cv.height + "px";
+  const x = cv.getContext("2d");
+  const draw = () => {
+    x.drawImage(s.full, 0, 0, cv.width, cv.height);
+    x.fillStyle = "rgba(0,0,0,.35)"; x.beginPath(); x.rect(0, 0, cv.width, cv.height); s.quad.slice().reverse().forEach((p, i) => i ? x.lineTo(p[0] * k, p[1] * k) : x.moveTo(p[0] * k, p[1] * k)); x.closePath(); x.fill("evenodd");
+    x.strokeStyle = "#FFC83D"; x.lineWidth = 3; x.beginPath(); s.quad.forEach((p, i) => i ? x.lineTo(p[0] * k, p[1] * k) : x.moveTo(p[0] * k, p[1] * k)); x.closePath(); x.stroke();
+    s.quad.forEach(p => { x.beginPath(); x.arc(p[0] * k, p[1] * k, 14, 0, 7); x.fillStyle = "rgba(255,200,61,.35)"; x.fill(); x.lineWidth = 3; x.stroke(); });
+  };
+  draw();
+  let drag = -1;
+  const pt = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width / k, (e.clientY - r.top) * cv.height / r.height / k]; };
+  cv.addEventListener("pointerdown", e => { const p = pt(e); let best = -1, bd = 1e9; s.quad.forEach((q, i) => { const dd = Math.hypot(q[0] - p[0], q[1] - p[1]); if (dd < bd){ bd = dd; best = i; } }); if (bd * k < 60){ drag = best; e.preventDefault(); try{ cv.setPointerCapture(e.pointerId); }catch(er){} } });
+  cv.addEventListener("pointermove", e => { if (drag < 0) return; e.preventDefault(); const p = pt(e); s.quad[drag] = [Math.max(0, Math.min(W, p[0])), Math.max(0, Math.min(H, p[1]))]; draw(); });
+  ["pointerup", "pointercancel"].forEach(ev => cv.addEventListener(ev, () => { drag = -1; }));
+}
+async function fdScanProcess(){
+  const m = FD.modal, s = m && m.scan; if (!s) return;
+  if (Math.abs(FDS.area(s.quad)) < s.full.width * s.full.height * 0.02){ toast("The corners are too close together. Drag them onto the invoice’s corners.", true); return; }
+  s.step = "work"; fdModal(); await fdSleep(30);
+  try{
+    if (!s.flat){
+      const W = s.full.width, H = s.full.height, src = s.full.getContext("2d").getImageData(0, 0, W, H), [ow, oh] = FDS.size(s.quad, 1700);
+      s.flat = FDS.warp(src, s.quad, ow, oh);
+    }
+    const cl = FDS.clean(s.flat, s.mode), c = document.createElement("canvas"); c.width = cl.width; c.height = cl.height;
+    const id = c.getContext("2d").createImageData(cl.width, cl.height); id.data.set(cl.data); c.getContext("2d").putImageData(id, 0, 0);
+    let qy = 0.82, out = c.toDataURL("image/jpeg", qy);
+    while (out.length > 850000 && qy > 0.4){ qy -= 0.08; out = c.toDataURL("image/jpeg", qy); }
+    if (out.length > 850000 || out.indexOf("data:image/jpeg;base64,") !== 0) throw new Error("photo");
+    if (FD.modal !== m) return;
+    s.out = out; s.step = "preview"; fdModal();
+  }catch(e){ if (FD.modal === m){ s.step = "adjust"; fdModal(); toast("Couldn’t clean up that photo. Try adjusting the corners or retake it.", true); } }
+}
+
 async function fdSaveInv(j){
   const p = FD.pendInv[j.id]; if (!p || FD.busy) return;
   FD.busy = true; FD.upMsg = "Saving photo…"; fdRedraw(true);
@@ -4028,6 +4294,11 @@ async function fdLoadUsage(){
   FD.usageBusy = false; if (S.view === "settings" && !typingNow()) render(true);
 }
 
+function fdPickInv(j, no){
+  const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.setAttribute("capture", "environment"); inp.style.display = "none";
+  inp.onchange = () => { const f = (inp.files || [])[0]; inp.remove(); if (f) fdScanStart(j, f, no); };
+  document.body.appendChild(inp); inp.click();
+}
 /* ---- clicks ---- */
 document.addEventListener("click", async e => {
   const t = e.target.closest('[data-action^="fd-"]'); if (!t) return;
@@ -4053,26 +4324,58 @@ document.addEventListener("click", async e => {
     }
     if (a === "fd-view"){ fdOpen(t.dataset.id, "view"); return; }
     if (a === "fd-sign"){ if (!fdCanSign()) return; fdOpen(t.dataset.id, "sign"); return; }
-    if (a === "fd-openfull"){ const m = FD.modal; if (m && m.data){ const u = fdBlobUrl(m.data.pdf, "application/pdf"); window.open(u, "_blank"); setTimeout(() => URL.revokeObjectURL(u), 120000); } return; }
+    if (a === "fd-openfull"){
+      const m = FD.modal; if (!m || !m.data) return;
+      const win = window.open("", "_blank");
+      const r = await fdPdfUrl(m);
+      if (win){ win.location.href = r.url; } else fdSave(r.url, fdFileName(m, r.signed ? " (signed)" : ""));
+      setTimeout(() => URL.revokeObjectURL(r.url), 300000); return;
+    }
+    if (a === "fd-size"){
+      const m = FD.modal; if (!m) return;
+      m.scale = Math.max(0.15, Math.min(0.55, (m.scale || 0.3) + (+t.dataset.d) * 0.05));
+      if (m.place) m.place = fdPlaceAt(m, m.place.page, m.place.fx, m.place.fy);
+      fdOverlay(); return;
+    }
+    if (a === "fd-inv-pdf" || a === "fd-inv-print"){
+      const m = FD.modal; if (!m || !m.img) return;
+      const win = a === "fd-inv-print" ? window.open("", "_blank") : null;
+      let url = null;
+      try{ url = await fdInvPdf(m.img); }catch(e){ toast("Couldn’t make the PDF, so this is the picture.", true); }
+      const nm = String(m.file || "invoice").replace(/[^\w\- #]+/g, "").trim() || "invoice";
+      if (win){ win.location.href = url || m.img; }
+      else if (url) fdSave(url, nm + ".pdf"); else { const x = document.createElement("a"); x.href = m.img; x.download = nm + ".jpg"; document.body.appendChild(x); x.click(); x.remove(); }
+      if (url) setTimeout(() => URL.revokeObjectURL(url), 300000); return;
+    }
+    if (a === "fd-scan-go"){ await fdScanProcess(); return; }
+    if (a === "fd-scan-back"){ const s0 = FD.modal && FD.modal.scan; if (s0){ s0.step = "adjust"; s0.flat = null; fdModal(); } return; }
+    if (a === "fd-scan-mode"){ const s0 = FD.modal && FD.modal.scan; if (s0 && s0.mode !== t.dataset.m){ s0.mode = t.dataset.m; await fdScanProcess(); } return; }
+    if (a === "fd-scan-retake"){ const s0 = FD.modal && FD.modal.scan, j = s0 && S.jobs.find(x => x.id === s0.job); FD.modal = null; fdModal(); if (j) fdPickInv(j, s0.no); return; }
+    if (a === "fd-scan-save"){
+      const s0 = FD.modal && FD.modal.scan; if (!s0 || !s0.out) return;
+      const j = S.jobs.find(x => x.id === s0.job); FD.modal = null; fdModal(); if (!j) return;
+      FD.pendInv[j.id] = { pid: fdUuid(), img: s0.out, no: s0.no };   // kept on the phone until the server confirms
+      await fdSaveInv(j); return;
+    }
     if (a === "fd-download"){ await fdDownload(); return; }
     if (a === "fd-clear"){ const c = document.getElementById("fdPad"); if (c){ c.getContext("2d").clearRect(0, 0, c.width, c.height); c.dataset.ink = ""; } return; }
     if (a === "fd-sign-save"){
-      const m = FD.modal, c = document.getElementById("fdPad"), nm = String((document.getElementById("fdName") || {}).value || "").trim();
+      const m = FD.modal, c = document.getElementById("fdPad"), nm = String((document.getElementById("fdName") || {}).value || "").trim(), btn = document.getElementById("fdSignBtn");
       if (!m || !c || FD.busy) return;
-      if (!c.dataset.ink){ toast("Sign in the box first.", true); return; }
-      if (!nm){ toast("Type your name.", true); return; }
-      const d = FD.docs.find(x => x.id === m.id); if (!d) return;
-      // shrink the signature so it saves fast
-      const sm = document.createElement("canvas"); sm.width = 450; sm.height = 130; sm.getContext("2d").drawImage(c, 0, 0, sm.width, sm.height);
-      FD.busy = true; fdModal();
+      if (!c.dataset.ink){ toast("Sign in the box first.", true); c.scrollIntoView({ block: "center" }); return; }
+      if (!nm){ toast("Type your name.", true); document.getElementById("fdName")?.focus(); return; }
+      if (!m.place && !m.pagesFail){ toast(m.pagesOk ? "Tap the page where your signature goes." : "The pages are still loading. Tap the page where your signature goes.", true); document.getElementById("fdPages")?.scrollIntoView({ block: "start" }); return; }
+      const d = fdFindDoc(m.id); if (!d) return;
+      const sig = fdSigPng(c), place = m.place ? { page: m.place.page, fx: m.place.fx, fy: m.place.fy, wf: m.place.wf, x: m.place.x, y: m.place.y, w: m.place.w, rot: m.place.rot } : null;
+      FD.busy = true; if (btn){ btn.disabled = true; btn.textContent = "Saving…"; }
       try{
-        await fdCall("ts_fd_sign", { tok: fdTok(d.store), did: d.id, signer_name: nm, sig_png: sm.toDataURL("image/png"), device: (ROLES[S.role] ? ROLES[S.role].label : "") + " · " + navigator.userAgent.slice(0, 160) }, 4);
+        await fdCall("ts_fd_sign", { tok: fdTok(d.store), did: d.id, signer_name: nm, sig_png: sig, device: (ROLES[S.role] ? ROLES[S.role].label : "") + " · " + navigator.userAgent.slice(0, 160), place }, 4);
         if (!S.me && S.role !== "shop"){ S.me = nm; LS.set("me", nm); }
         const j = S.jobs.find(x => x.id === d.job_id);
         if (j) try{ await api.update(j.id, { log: addLog(j, "Finance PDF signed by " + nm) }); }catch(er){}
         FD.busy = false; FD.modal = null; fdModal(); await fdRefresh(d.job_id, d.store);
         toast(fdDocsFor(d.job_id).some(x => x.id === d.id && x.status !== "needs") ? "Signed ✓" : "Signature sent. It will show in a moment.");
-      }catch(ex){ FD.busy = false; fdModal(); toast(/need_sig|need_pass/.test((ex && ex.message) || "") ? fdErr(ex) : "Couldn’t save the signature (connection). Your signature is still here. Tap Sign again.", true); }
+      }catch(ex){ FD.busy = false; if (btn){ btn.disabled = false; btn.textContent = "Sign"; } toast(/need_sig|need_pass/.test((ex && ex.message) || "") ? fdErr(ex) : "Couldn’t save the signature (connection). Your signature is still here. Tap Sign again.", true); }
       return;
     }
     if (a === "fd-del"){
@@ -4096,17 +4399,7 @@ document.addEventListener("click", async e => {
       const j = jobOf(); if (!j || !fdCanSign() || FD.busy) return;
       const no = String((document.getElementById("fdInvNo") || {}).value || "").trim();
       if (fdInvNumReq(j.store) && !no){ toast("Type the invoice # first.", true); document.getElementById("fdInvNo")?.focus(); return; }
-      const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.setAttribute("capture", "environment"); inp.style.display = "none";
-      inp.onchange = async () => {
-        const f = (inp.files || [])[0]; inp.remove(); if (!f) return;
-        FD.busy = true; FD.upMsg = "Preparing photo…"; fdRedraw(true);
-        let img;
-        try{ img = await fdShrinkInv(f); }catch(ex){ FD.busy = false; FD.upMsg = ""; fdRedraw(true); toast("Couldn’t read that photo. Take it again.", true); return; }
-        FD.busy = false;
-        FD.pendInv[j.id] = { pid: fdUuid(), img, no };   // kept on the phone until the server confirms
-        await fdSaveInv(j);
-      };
-      document.body.appendChild(inp); inp.click(); return;
+      fdPickInv(j, no); return;
     }
     if (a === "fd-inv-open"){
       const car = S.sheet && S.jobs.find(x => x.id === S.sheet.id), i = (car ? fdInvFor(car.id) : []).find(x => x.id === t.dataset.id) || {};
