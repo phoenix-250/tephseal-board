@@ -4965,11 +4965,21 @@ S.sound = LS.get("sound", false) === true;
 // Every press or tap re-arms the chime if the TV paused it (listeners stay on all day, not just the first press).
 ["keydown", "keyup", "click", "touchend", "pointerdown", "mousedown"].forEach(ev => addEventListener(ev, () => { if (S.sound && !audioOk()) audioStart(); }, true));
 // Watchdog: every 5 seconds, wake sound the TV paused on its own (screensaver, sleep, input switch). No press needed once there's been one.
+// Fire TVs can also drop the sound connection silently: the page still says "running" but its clock stops or nothing reaches
+// the speaker. So if the sound clock stops moving, or every 20 minutes anyway, it quietly swaps in a fresh sound connection.
+let audioLastT = -1, audioStuck = 0, audioBorn = 0;
 function soundWatch(){
   try{
     if (S.sound && AC){
-      if (!audio || audio.state === "closed"){ if (pressedBefore()) audioStart(true); }
+      if (!audio || audio.state === "closed"){ if (pressedBefore()){ audioStart(true); audioLastT = -1; audioStuck = 0; audioBorn = Date.now(); } }
       else if (audio.state !== "running"){ const p = audio.resume(); if (p && p.catch) p.catch(() => {}); }
+      else if (pressedBefore()){
+        const t = audio.currentTime;
+        audioStuck = (audioLastT >= 0 && t <= audioLastT) ? audioStuck + 1 : 0;
+        audioLastT = t;
+        if (!audioBorn) audioBorn = Date.now();
+        if (audioStuck >= 2 || Date.now() - audioBorn > 20 * 60 * 1000){ audioStart(true); audioLastT = -1; audioStuck = 0; audioBorn = Date.now(); }
+      }
     }
   }catch(e){}
   soundBadge();
