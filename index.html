@@ -2336,7 +2336,62 @@ function soundBadge(){
     el.classList.toggle("on", !!show);
   }catch(e){}
 }
+// Chime through the TV's regular media player (same path as video sound), which TVs rarely silence.
+// The browser sound engine below stays as the automatic backup if the media player won't play.
+let chimeEl = null, chimeUnlocked = false, chimeBusy = false;
+function chimeWav(){
+  const rate = 22050, len = Math.floor(rate * 1.0), data = new Int16Array(len);
+  [[880,0],[1175,.18],[1568,.36]].forEach(([f, d]) => {
+    const s0 = Math.floor(d * rate), n = Math.floor(.55 * rate);
+    for (let i = 0; i < n && s0 + i < len; i++){
+      const t = i / rate, env = t < .02 ? t / .02 : Math.exp(-(t - .02) * 9);
+      const v = data[s0 + i] + Math.sin(2 * Math.PI * f * t) * env * 0.32 * 32767;
+      data[s0 + i] = Math.max(-32767, Math.min(32767, Math.round(v)));
+    }
+  });
+  const buf = new ArrayBuffer(44 + len * 2), dv = new DataView(buf);
+  const w = (o, str) => { for (let i = 0; i < str.length; i++) dv.setUint8(o + i, str.charCodeAt(i)); };
+  w(0,"RIFF"); dv.setUint32(4, 36 + len * 2, true); w(8,"WAVE"); w(12,"fmt "); dv.setUint32(16,16,true); dv.setUint16(20,1,true); dv.setUint16(22,1,true);
+  dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32,2,true); dv.setUint16(34,16,true); w(36,"data"); dv.setUint32(40, len * 2, true);
+  for (let i = 0; i < len; i++) dv.setInt16(44 + i * 2, data[i], true);
+  let bin = ""; const u8 = new Uint8Array(buf);
+  for (let i = 0; i < u8.length; i += 8192) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
+  return "data:audio/wav;base64," + btoa(bin);
+}
+function chimeMedia(){
+  try{
+    if (!chimeEl){ chimeEl = new Audio(); chimeEl.preload = "auto"; chimeEl.src = chimeWav(); try{ chimeEl.load(); }catch(e){} }
+    return chimeEl;
+  }catch(e){ chimeEl = null; return null; }
+}
+function chimeUnlock(){   // runs inside a remote press/tap so the TV lets this player make sound later without a press
+  try{
+    if (!S.sound || chimeUnlocked || chimeBusy) return;
+    const el = chimeMedia(); if (!el) return;
+    el.muted = true;
+    const p = el.play();
+    const done = () => { try{ if (!chimeBusy){ el.pause(); el.currentTime = 0; el.muted = false; } }catch(e){} };
+    if (p && p.then) p.then(() => { chimeUnlocked = true; done(); }, () => { try{ el.muted = false; }catch(e){} });
+    else { chimeUnlocked = true; done(); }
+  }catch(e){}
+}
 function chime(){
+  if (!S.sound){ soundBadge(); return; }
+  let el = null; try{ el = chimeMedia(); }catch(e){}
+  if (!el){ chimeEngine(); return; }
+  let settled = false;
+  const fallback = () => { if (settled) return; settled = true; chimeBusy = false; try{ el.pause(); }catch(e){} chimeEngine(); };
+  try{
+    chimeBusy = true;
+    el.pause(); el.muted = false; el.volume = 1; el.currentTime = 0;
+    const p = el.play();
+    const timer = setTimeout(fallback, 1500);   // player stuck: use the backup instead of staying quiet
+    const ok = () => { if (settled) return; settled = true; clearTimeout(timer); chimeUnlocked = true; setTimeout(() => { chimeBusy = false; }, 1200); };
+    if (p && p.then) p.then(ok, () => { clearTimeout(timer); fallback(); });
+    else ok();
+  }catch(e){ fallback(); }
+}
+function chimeEngine(){
   if (!S.sound || !audio) { soundBadge(); return; }
   const play = () => { try{
     const t = audio.currentTime + 0.05;
@@ -4963,7 +5018,7 @@ if (S.tvAgain){
 // Browsers may hold sound until the first remote press or tap; that press quietly unlocks it.
 S.sound = LS.get("sound", false) === true;
 // Every press or tap re-arms the chime if the TV paused it (listeners stay on all day, not just the first press).
-["keydown", "keyup", "click", "touchend", "pointerdown", "mousedown"].forEach(ev => addEventListener(ev, () => { if (S.sound && !audioOk()) audioStart(); }, true));
+["keydown", "keyup", "click", "touchend", "pointerdown", "mousedown"].forEach(ev => addEventListener(ev, () => { if (S.sound && !audioOk()) audioStart(); if (S.sound && !chimeUnlocked) chimeUnlock(); }, true));
 // Watchdog: every 5 seconds, wake sound the TV paused on its own (screensaver, sleep, input switch). No press needed once there's been one.
 // Fire TVs can also drop the sound connection silently: the page still says "running" but its clock stops or nothing reaches
 // the speaker. So if the sound clock stops moving, or every 20 minutes anyway, it quietly swaps in a fresh sound connection.
