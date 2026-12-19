@@ -225,6 +225,10 @@ body.tv{ background:var(--shop-bg); }
 /* Settings */
 .set-list{ display:grid; gap:8px; margin:10px 0; }
 .set-item{ display:flex; gap:8px; align-items:center; }
+.set-nav{ display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 14px; }
+.set-nav button{ min-height:44px; padding:8px 14px; border-radius:999px; border:1px solid var(--line); background:var(--surface); font:inherit; font-weight:600; cursor:pointer; color:inherit; }
+.set-nav button[aria-pressed="true"]{ background:var(--brand); border-color:var(--brand); color:#fff; }
+.ef-tbl{ width:100%; border-collapse:collapse; font-size:16px; } .ef-tbl th, .ef-tbl td{ text-align:left; padding:10px 8px; border-bottom:1px solid var(--line); } .ef-tbl th{ font-size:13px; color:var(--muted); font-weight:700; } .ef-tbl .r{ text-align:right; white-space:nowrap; } .ef-tbl .old{ color:var(--muted); }
 .set-item .input{ min-height:44px; padding:8px 12px; font-size:16px; }
 .settings{ display:grid; gap:16px; }
 
@@ -328,6 +332,7 @@ main[data-view="view"]{ max-width:1800px; }
 .tvt .tk{ font-size:24px; margin-right:70px; color:var(--shop-ink); }
 .tvt .tk em{ font-size:20px; }
 body.tv .tvt .tk{ font-size:30px; } body.tv .tvt .tk em{ font-size:24px; }
+.tvt .tk.ef span, .tvt .tk.ef b.ef-top{ margin:0; } .tvt .tk.ef .ef-top{ color:var(--shop-ok); font-weight:800; }
 @media (prefers-reduced-motion: reduce){ .tvt{ overflow-x:auto; } }
 .tm-kpis{ display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px; margin-bottom:10px; }
 .tm-k{ background:var(--shop-card); border:1px solid var(--shop-line); border-radius:10px; padding:10px 12px; display:grid; gap:2px; align-content:start; }
@@ -586,8 +591,8 @@ const ROLES = {
   area:    { label:"Area manager",  desc:"All stores at a glance, plus setup.",               tabs:["stores","board","view","queue","add","settings"] },
   corp:    { label:"Corporate",     desc:"View all stores.", tabs:["stores","board","view","queue"] }
 };
-const TAB_LABEL = { add:"Add unit", queue:"Queue", board:"Shop board", stores:"All stores", settings:"Setup", used:"Used cars", view:"View store", docs:"Paperwork" };
-const FORM_VIEWS = new Set(["add","settings"]);
+const TAB_LABEL = { add:"Add unit", queue:"Queue", board:"Shop board", stores:"All stores", settings:"Setup", used:"Used cars", view:"View store", docs:"Paperwork", eff:"Efficiency" };
+const FORM_VIEWS = new Set(["add","settings","eff"]);
 const perms = r => ({
   status:  ["shop","area"].includes(r),   // detail steps: shop + area manager only
   deliver: ["sales","shop","area"].includes(r),
@@ -1146,6 +1151,8 @@ const usedPerm = r => ({ add: ["sales","shop","area"].includes(r), move: ["shop"
 function usedTab(){ return uSafe(() => !!S.role && usedPerm(S.role).add && !!S.store && usedOn(S.store), false); }
 function tabsFor(role){
   let t = ROLES[role].tabs; t = usedTab() && !t.includes("add") ? t.concat(["add"]) : t;
+  // Detailer efficiency: shop + area managers, right after Add unit, only when the switch is ON.
+  if ((role === "shop" || role === "area") && typeof effTabOn === "function" && effTabOn(role)){ t = t.slice(); const i = t.indexOf("add"); t.splice(i > -1 ? i + 1 : t.length, 0, "eff"); }
   // Finance paperwork search: area managers + corporate + finance (own store), only when a store they can see has it ON.
   if ((role === "area" || role === "corp" || role === "finance") && typeof fdHasDocsTab === "function" && fdHasDocsTab()){ t = t.slice(); t.splice(t.indexOf("settings") > -1 ? t.indexOf("settings") : t.length, 0, "docs"); }
   return t;
@@ -2503,7 +2510,7 @@ function renderMain(){
     setUnlock("*");
   }
   m.dataset.view = S.view || "";
-  if (S.view === "settings"){ m.innerHTML = viewSettings(); return; }
+  if (S.view === "settings"){ m.innerHTML = viewSettings(); setupTidy(m); return; }
   if (!stores().length) return m.innerHTML = viewNoStores();
   if (seesAll()){
     if (!S.store || (S.store !== "*" && !stores().some(s => s.id === S.store))){ S.store = "*"; LS.set("store", S.store); renderShell(); }
@@ -2513,7 +2520,7 @@ function renderMain(){
     else { m.dataset.view = "gate"; return m.innerHTML = viewPickStore(); }
   }
   if (typeof fdNeedFinGate === "function" && fdNeedFinGate()){ m.dataset.view = "gate"; return m.innerHTML = fdFinGate(); }
-  const v = { add:viewAdd, queue:viewQueue, board:viewBoard, stores:viewStores, settings:viewSettings, used:viewUsed, view:viewStore, docs:viewDocs }[S.view];
+  const v = { add:viewAdd, queue:viewQueue, board:viewBoard, stores:viewStores, settings:viewSettings, used:viewUsed, view:viewStore, docs:viewDocs, eff:viewEff }[S.view];
   m.innerHTML = v();
   if (S.view === "add") wireAdd();
   if (S.view === "board") fitTV();
@@ -2685,7 +2692,7 @@ function viewPickStore(){
 function viewNoStores(){
   const can = S.role === "area";
   return '<div class="empty"><h3>No stores yet</h3><p>' + (can ? "Add your stores to start using the board." : "Ask your area manager to add your store, then come back here.") + '</p>' +
-    (S.role === "area" ? '<button class="btn primary" data-action="tab" data-tab="settings">Add stores</button>' : "") + '</div>';
+    (S.role === "area" ? '<button class="btn primary" data-action="tab" data-tab="settings" data-setgo="stores">Add stores</button>' : "") + '</div>';
 }
 
 /* --- Add sold unit --- */
@@ -3028,7 +3035,7 @@ function viewStore(){
   let h = '<div class="tm">';
   if (S.vsPreview) h += '<div class="tm-prev"><span>👁 Previewing what <b>' + esc(title) + '</b> salespeople and finance see</span><button class="btn" data-action="vs-unpreview">Back to Setup</button></div>';
   h += '<div class="tm-top"><h2>' + esc(title) + '</h2><span class="tm-live"><i></i>LIVE</span><span class="tm-tip">Tap any number or bar to see the cars</span>' +
-    (area ? '<button class="vs-link tm-cfg" data-action="tab" data-tab="settings">Choose what dealerships see →</button>' : "") +
+    (area ? '<button class="vs-link tm-cfg" data-action="tab" data-tab="settings" data-setgo="alerts">Choose what dealerships see →</button>' : "") +
     '<span class="tm-clock">' + esc(new Date().toLocaleDateString([], { weekday:"short", month:"short", day:"numeric" })) + ' · ' + esc(tm(now)) + '</span></div>';
   if (!VS_SECTIONS.some(([k]) => v[k])) return h + '<div class="tm-p"><div class="tm-body tm-empty">Nothing is turned on for this store yet.</div></div></div>';
 
@@ -3213,8 +3220,10 @@ async function tvtTick(){
 }
 function tvTickHTML(store, now){
   return tvtSafe(() => {
-    if (!tvTickOn(store)) return "";
+    const statsOn = tvTickOn(store), effI = typeof effTickItem === "function" ? effTickItem(store, now) : null;
+    if (!statsOn && !effI) return "";
     const items = [], st = TVT.stats, mine = st && st.stores && st.stores[store], reg = st && st.region;
+    if (statsOn){
     const vs = (m, r) => m <= r ? "up" : "dn";
     if (mine && reg && mine.dn > 0 && reg.dn > 0)
       items.push('<span class="tk ' + vs(mine.del, reg.del) + '"><b>TIME TO DELIVERY</b> ' + esc(fmtDur(mine.del)) + ' <em>avg · 30 days</em> &nbsp;·&nbsp; Region ' + esc(fmtDur(reg.del)) + '</span>');
@@ -3226,8 +3235,10 @@ function tvTickHTML(store, now){
     const pct = prev ? Math.round((cur - prev) / prev * 100) : null;
     items.push('<span class="tk ' + (pct == null || pct === 0 ? "rd" : pct > 0 ? "up" : "dn") + '"><b>SOLD UNITS · LAST 7 DAYS</b> ' + cur +
       (pct == null ? "" : pct === 0 ? ' <em>same pace as the 7 days before</em>' : ' <b>' + (pct > 0 ? "▲ " : "▼ ") + Math.abs(pct) + '%</b> <em>' + (pct > 0 ? "faster" : "slower") + ' pace than the 7 days before</em>') + '</span>');
+    }
+    if (effI) items.push(effI.html);
     const run = items.join("");
-    const sec = Math.max(25, items.length * 12);
+    const sec = Math.max(25, items.length * 12, effI ? Math.round(effI.len * 0.2 + 12) : 0);
     return '<div class="tvt" aria-label="Store numbers"><div class="tk-run" style="animation-duration:' + sec + 's;animation-delay:-' + ((now / 1000) % sec).toFixed(1) + 's">' + run + run + run + run + '</div></div>';
   }, "");
 }
@@ -3257,6 +3268,239 @@ document.addEventListener("click", async e => {
     if (next) tvtTick();
   }catch(err){ console.warn("TV ticker:", err); toast("Couldn't change the switch. Nothing was changed. Try again.", true); }
   finally{ TVT.saving = false; render(true); }
+});
+
+/* ============================================================
+   DETAILER EFFICIENCY (add-on, switch per store: feature_flags 'eff:<storeId>')
+   Shop or area manager types each detailer's week-to-date efficiency on the Efficiency tab.
+   It scrolls in the shop TV ticker with the date it covers, and drops off if not updated for 2 open days.
+   Shown as: everyone (default), top 3 ('efft3:<id>') or store average ('effavg:<id>').
+   Saved in used_units under the settings store (id 'eff:<storeId>'), the same place the detailer list lives.
+   Never writes to jobs, config or any car. Off, missing or unreachable = nothing shows and the board is exactly as before.
+   ============================================================ */
+const EF = { flags: {}, t3: {}, avg: {}, ok: false, rows: {}, det: {}, busy: false, saving: false, at: 0 };
+function efSafe(fn, d){ try{ const v = fn(); return v == null ? d : v; }catch(e){ console.warn("Efficiency:", e); return d; } }
+function effOn(store){ return efSafe(() => EF.ok && !!store && store !== "*" && EF.flags[store] === true, false); }
+function effMode(store){ return EF.avg[store] === true ? "avg" : EF.t3[store] === true ? "top3" : "all"; }
+function effTabOn(role){
+  return efSafe(() => {
+    if (role === "shop") return effOn(S.store);
+    if (role === "area") return EF.ok && stores().some(s => EF.flags[s.id] === true);
+    return false;
+  }, false);
+}
+const EF_DAY = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+const effDayStart = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+// What the numbers cover, from the day they were typed in: Thursday = Mon–Wed. Monday = last week's final numbers.
+function effCovers(at){
+  const dw = new Date(at).getDay();
+  if (dw === 1) return "last week · final";
+  if (dw === 0) return "week to date · thru Sat";
+  return "week to date · thru " + EF_DAY[dw - 1];
+}
+// Fresh = typed in within the last 2 open days (Sundays don't count). Older numbers never show.
+function effFresh(at, now){ return !!at && effDayStart(at) >= effDayStart(openDaysBack(now, 2)); }
+function effList(store){
+  const r = EF.rows[store], v = (r && r.vals) || {};
+  return Object.keys(v).map(n => ({ n, p: Number(v[n]) })).filter(x => x.n && isFinite(x.p)).sort((a, b) => b.p - a.p || a.n.localeCompare(b.n));
+}
+const effPct = p => (Math.round(p * 10) / 10) + "%";
+async function effTick(){
+  if (EF.busy || !db) return;
+  EF.busy = true;
+  try{
+    const { data, error } = await db.from("feature_flags").select("key,enabled").or("key.like.eff:%,key.like.efft3:%,key.like.effavg:%");
+    if (error) throw error;
+    const f = {}, t3 = {}, av = {};
+    (data || []).forEach(r => { const k = r.key, on = !!r.enabled;
+      if (k.indexOf("eff:") === 0) f[k.slice(4)] = on; else if (k.indexOf("efft3:") === 0) t3[k.slice(6)] = on; else if (k.indexOf("effavg:") === 0) av[k.slice(7)] = on; });
+    let changed = !EF.ok || JSON.stringify([f, t3, av]) !== JSON.stringify([EF.flags, EF.t3, EF.avg]);
+    EF.flags = f; EF.t3 = t3; EF.avg = av; EF.ok = true;
+    const want = seesAll() ? stores().filter(s => f[s.id] === true).map(s => s.id) : (S.store && f[S.store] === true ? [S.store] : []);
+    if (want.length){
+      const ids = [];
+      want.forEach(id => { ids.push("eff:" + id); ids.push("detailers:" + id); });
+      const r = await db.from("used_units").select("id,data").eq("store", USED_SET).in("id", ids);
+      if (!r.error){
+        const rows = Object.assign({}, EF.rows), det = Object.assign({}, EF.det);
+        (r.data || []).forEach(x => { if (x.id.indexOf("eff:") === 0) rows[x.id.slice(4)] = x.data || {}; else det[x.id.slice(10)] = (x.data && x.data.names) || []; });
+        if (JSON.stringify(rows) !== JSON.stringify(EF.rows)) changed = true;
+        EF.rows = rows; EF.det = det; EF.at = Date.now();
+      }
+    }
+    if (changed && S.loaded){
+      const had = S.view;
+      renderShell();   // the tab appears/disappears when the switch changes
+      if (S.view !== had || S.view === "board" || ((S.view === "settings" || S.view === "eff") && !typingNow())) render(true);
+    }
+  }catch(e){ console.warn("Efficiency:", e); }
+  finally{ EF.busy = false; }
+}
+{
+  let started = false;
+  setInterval(() => { if (!S.loaded || started) return; started = true; effTick(); setInterval(effTick, 60000); }, 1000);
+}
+// One ticker item for the shop TV, or null.
+function effTickItem(store, now){
+  return efSafe(() => {
+    if (!effOn(store)) return null;
+    if (S.role === "sales" || S.role === "finance") return null;   // detailer pay numbers stay with Teph Seal (shop TV, area managers, corporate)
+    const r = EF.rows[store]; if (!r || !effFresh(r.at, now)) return null;
+    const list = effList(store); if (!list.length) return null;
+    const mode = effMode(store), lbl = '<b>EFFICIENCY</b> <em>' + esc(effCovers(r.at)) + '</em> &nbsp;';
+    let body, len;
+    if (mode === "avg"){
+      const a = list.reduce((s, x) => s + x.p, 0) / list.length;
+      body = 'Store average <b class="ef-top">' + esc(effPct(a)) + '</b>'; len = 60;
+    } else {
+      const show = mode === "top3" ? list.slice(0, 3) : list;
+      body = show.map((x, i) => (list.length > 1 && i < 3 ? '<span class="ef-top">' : '<span>') + esc(x.n) + ' ' + esc(effPct(x.p)) + '</span>').join(' &nbsp;·&nbsp; ');
+      len = 40 + show.reduce((s, x) => s + x.n.length + 10, 0);
+    }
+    return { html: '<span class="tk ef">' + lbl + body + '</span>', len };
+  }, null);
+}
+// Area manager: every detailer at every store with efficiency ON (or the one store picked at the top), A to Z by name.
+function effOverview(){
+  const now = Date.now(), one = S.store && S.store !== "*";
+  const ids = (one ? [S.store] : stores().map(s => s.id)).filter(id => effOn(id));
+  if (!ids.length) return '<div class="empty"><h3>Efficiency is off' + (one ? " at " + esc(storeName(S.store)) : "") + '</h3><p>Turn it on under Setup → Shop TV.</p></div>';
+  const rows = [];
+  ids.forEach(id => {
+    const r = EF.rows[id] || {}, v = r.vals || {};
+    const names = [...new Set(((EF.det[id] && EF.det[id].length ? EF.det[id] : (U.detailers[id] || []))).concat(Object.keys(v)))];
+    names.forEach(n => rows.push({ n, id, p: v[n] != null && isFinite(Number(v[n])) ? Number(v[n]) : null, at: r.at || 0 }));
+  });
+  rows.sort((a, b) => a.n.localeCompare(b.n, undefined, { sensitivity: "base" }) || storeName(a.id).localeCompare(storeName(b.id)));
+  const multi = ids.length > 1;
+  let h = '<div class="panel" style="max-width:860px;margin:0 auto"><div class="row" style="align-items:flex-start"><div style="flex:1"><h2 style="margin:0 0 4px">Efficiency</h2>' +
+    '<p class="muted" style="margin:0">' + (one ? esc(storeName(S.store)) : "All stores") + ' · everyone, A to Z. Grey = more than 2 days old.</p></div>' +
+    (one ? '<button class="btn primary" data-action="ef-enter">Enter numbers</button>' : '') + '</div>';
+  if (!one) h += '<p class="muted" style="margin:8px 0 0">To enter numbers, pick a store at the top.</p>';
+  if (!rows.length) return h + '<p class="muted" style="margin-top:12px">No detailers yet.</p></div>';
+  h += '<div style="overflow-x:auto;margin-top:12px"><table class="ef-tbl"><thead><tr><th>Name</th>' + (multi ? '<th>Store</th>' : '') + '<th class="r">Efficiency</th><th>Covers</th></tr></thead><tbody>' +
+    rows.map(x => { const fresh = x.p != null && effFresh(x.at, now);
+      return '<tr' + (x.p != null && !fresh ? ' class="old"' : '') + '><td style="font-weight:600">' + esc(x.n) + '</td>' + (multi ? '<td>' + esc(storeName(x.id)) + '</td>' : '') +
+        '<td class="r" style="font-weight:700">' + (x.p == null ? '<span class="muted">—</span>' : esc(effPct(x.p))) + '</td>' +
+        '<td class="muted">' + (x.p == null ? '' : esc(effCovers(x.at))) + '</td></tr>'; }).join("") +
+    '</tbody></table></div></div>';
+  return h;
+}
+function viewEff(){
+  return efSafe(() => {
+    if (S.role === "area" && !(S.effEnter && S.store && S.store !== "*" && effOn(S.store))) return effOverview();
+    if (S.store === "*" || !S.store) return '<div class="empty"><h3>Pick a store</h3><p>Choose a store at the top to enter its efficiency numbers.</p></div>';
+    if (!effOn(S.store)) return '<div class="empty"><h3>Efficiency is off at ' + esc(storeName(S.store)) + '</h3><p>' + (S.role === "area" ? "Turn it on under Setup." : "Ask your area manager.") + '</p></div>';
+    const store = S.store, r = EF.rows[store] || null, now = Date.now();
+    const today = r && r.at && effDayStart(r.at) === effDayStart(now);
+    const vals = (r && r.vals) || {};
+    const names = (EF.det[store] && EF.det[store].length ? EF.det[store] : (U.detailers[store] || [])).slice().sort((a, b) => a.localeCompare(b));
+    const extra = today ? Object.keys(vals).filter(n => !names.includes(n)) : [];   // someone removed from the list after today's entry
+    const all = names.concat(extra);
+    const fmtAt = t => new Date(t).toLocaleDateString([], { weekday: "short", month: "numeric", day: "numeric" }) + ", " + new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const status = !r || !r.at ? '<p class="muted">Nothing entered yet.</p>'
+      : '<p class="muted">Last saved ' + esc(fmtAt(r.at)) + '. ' + (effFresh(r.at, now) ? 'Showing on the shop TV as <b>' + esc(effCovers(r.at)) + '</b>.' : '<b>Not showing on the TV</b> (more than 2 days old).') + '</p>';
+    const covers = effCovers(now);
+    let h = '<div class="panel ef-form" style="max-width:640px;margin:0 auto">' +
+      (S.role === "area" ? '<button class="btn" data-action="ef-back" style="margin-bottom:10px">← Back to the list</button>' : '') +
+      '<h2 style="margin:0 0 4px">Efficiency</h2>' +
+      '<p class="muted" style="margin:0 0 8px">' + esc(storeName(store)) + ' · today’s numbers count as <b>' + esc(covers) + '</b>. Leave a box blank to skip that person.</p>' + status;
+    if (!all.length) h += '<p class="muted">No detailers yet. Add the first one below.</p>';
+    h += '<div class="set-list" id="efRows">' + all.map(n => {
+      const v = today && vals[n] != null ? String(vals[n]) : "";
+      const ph = !today && vals[n] != null ? "Last: " + vals[n] + "%" : "%";
+      return '<label class="set-item"><span style="flex:1;font-weight:600">' + esc(n) + '</span>' +
+        '<input class="input" style="width:120px;text-align:right" type="text" inputmode="decimal" autocomplete="off" data-ef-name="' + esc(n) + '" value="' + esc(v) + '" placeholder="' + esc(ph) + '"></label>';
+    }).join("") + '</div>' +
+      '<div class="row" style="margin-top:12px"><button class="btn primary" data-action="ef-save"' + (EF.saving ? " disabled" : "") + '>Save efficiency</button></div>' +
+      '<div class="row" style="margin-top:18px;flex-wrap:nowrap"><input class="input" id="efNew" style="flex:1" placeholder="New detailer name" autocomplete="off"><button class="btn" data-action="ef-add">Add detailer</button></div>' +
+      '</div>';
+    return h;
+  }, '<div class="empty"><h3>Efficiency isn’t available right now</h3><p>The rest of the board works as normal.</p></div>');
+}
+function effSwitchPanel(){
+  return efSafe(() => {
+    if (S.role !== "area") return "";
+    let h = '<div class="panel"><h3 style="font-size:22px">Detailer efficiency</h3><p class="muted">Adds an Efficiency tab for the shop to type in each detailer’s week-to-date efficiency (Thursday = Mon–Wed; Monday = last week’s final). It scrolls in that store’s shop TV ticker with the dates it covers, and drops off if nobody updates it for 2 days (Sundays don’t count). Area managers see everyone A to Z on their Efficiency tab. Off means that store’s board looks exactly like today.</p>';
+    if (!EF.ok) return h + '<div class="warn-box">The efficiency switches aren’t reachable right now. Efficiency stays off until they are.</div></div>';
+    const dis = EF.saving ? " disabled" : "";
+    return h + '<div class="set-list">' + stores().map(s => {
+      const on = EF.flags[s.id] === true, m = effMode(s.id);
+      return '<div class="set-item" style="flex-wrap:wrap"><span style="flex:1;font-weight:600;min-width:140px">' + esc(s.name) + '</span>' +
+        (on ? '<select class="input" style="width:170px" data-action="ef-mode" data-id="' + esc(s.id) + '"' + dis + '>' +
+          [["all","Show everyone"],["top3","Top 3 only"],["avg","Store average only"]].map(o => '<option value="' + o[0] + '"' + (o[0] === m ? " selected" : "") + '>' + o[1] + '</option>').join("") + '</select>' : "") +
+        '<span style="width:44px;font-weight:700;color:' + (on ? "var(--ok)" : "var(--muted)") + '">' + (on ? "ON" : "OFF") + '</span>' +
+        '<button class="btn' + (on ? "" : " primary") + '" style="width:110px" data-action="ef-flag" data-id="' + esc(s.id) + '"' + dis + '>' + (on ? "Turn off" : "Turn on") + '</button></div>';
+    }).join("") + '</div></div>';
+  }, "");
+}
+async function effSaveRow(store, row){
+  if (db){ const { error } = await db.from("used_units").upsert({ id: "eff:" + store, store: USED_SET, data: row, updated_at: new Date().toISOString() }); if (error) throw error; }
+  EF.rows[store] = row;
+}
+document.addEventListener("click", async e => {
+  const t = e.target.closest('[data-action="ef-flag"],[data-action="ef-save"],[data-action="ef-add"],[data-action="ef-enter"],[data-action="ef-back"]'); if (!t || EF.saving) return;
+  const a = t.dataset.action;
+  if (a === "ef-enter" || a === "ef-back"){ S.effEnter = a === "ef-enter"; render(true); window.scrollTo(0, 0); return; }
+  if (a === "ef-flag"){
+    if (S.role !== "area") return;
+    const id = t.dataset.id, next = EF.flags[id] !== true;
+    EF.saving = true; t.disabled = true;
+    try{
+      if (db) await flagsSave([{ key: "eff:" + id, enabled: next }]);
+      EF.flags[id] = next; if (!db) EF.ok = true;
+      toast("Efficiency " + (next ? "on" : "off") + " at " + storeName(id));
+    }catch(err){ console.warn("Efficiency:", err); toast("Couldn't change the switch. Nothing was changed. Try again.", true); }
+    finally{ EF.saving = false; render(true); if (next) effTick(); }
+    return;
+  }
+  if (!["shop","area"].includes(S.role) || !S.store || S.store === "*" || !effOn(S.store)) return;
+  const store = S.store;
+  if (a === "ef-save"){
+    const vals = {}; let bad = null;
+    document.querySelectorAll("#efRows [data-ef-name]").forEach(inp => {
+      const raw = String(inp.value || "").replace(/[%\s]/g, "").replace(",", ".");
+      if (!raw) return;
+      const p = Number(raw);
+      if (!/^\d{1,3}(\.\d+)?$/.test(raw) || !(p >= 0 && p <= 300)){ if (!bad) bad = inp.dataset.efName; return; }
+      vals[inp.dataset.efName] = Math.round(p * 10) / 10;
+    });
+    if (bad){ toast("Check the number for " + bad + " (0 to 300). Nothing was saved.", true); return; }
+    if (!Object.keys(vals).length){ toast("Type at least one number first.", true); return; }
+    EF.saving = true; t.disabled = true;
+    try{ await effSaveRow(store, { at: Date.now(), vals, by: S.role }); toast("Efficiency saved for " + Object.keys(vals).length + " detailer" + (Object.keys(vals).length === 1 ? "" : "s")); }
+    catch(err){ console.warn("Efficiency:", err); toast("Couldn't save. Nothing was changed. Check the Wi-Fi and try again.", true); }
+    finally{ EF.saving = false; render(true); }
+    return;
+  }
+  if (a === "ef-add"){
+    const inp = document.getElementById("efNew"), name = String((inp && inp.value) || "").trim().replace(/\s+/g, " ").slice(0, 40);
+    if (!name){ toast("Type the detailer's name first.", true); return; }
+    EF.saving = true; t.disabled = true;
+    try{
+      // read the current list fresh so adding a name can never wipe anyone off it
+      let cur = U.detailers[store] || [];
+      if (db){ const { data, error } = await db.from("used_units").select("data").eq("id", "detailers:" + store).maybeSingle(); if (error) throw error; cur = (data && data.data && data.data.names) || []; }
+      if (cur.some(n => n.toLowerCase() === name.toLowerCase())){ toast("That name is already on the list.", true); return; }
+      await usedSaveDetailers(store, cur.concat([name]));
+      EF.det[store] = U.detailers[store];
+      toast("Added " + name);
+    }catch(err){ console.warn("Efficiency:", err); toast("Couldn't add the name. Nothing was changed. Try again.", true); }
+    finally{ EF.saving = false; render(true); }
+  }
+});
+// Opening the Efficiency tab always starts on the list for area managers.
+document.addEventListener("click", e => { if (e.target.closest('[data-action="tab"][data-tab="eff"]')) S.effEnter = false; }, true);
+document.addEventListener("change", async e => {
+  const t = e.target.closest('[data-action="ef-mode"]'); if (!t || S.role !== "area" || EF.saving) return;
+  const id = t.dataset.id, m = t.value;
+  EF.saving = true;
+  try{
+    if (db) await flagsSave([{ key: "efft3:" + id, enabled: m === "top3" }, { key: "effavg:" + id, enabled: m === "avg" }]);
+    EF.t3[id] = m === "top3"; EF.avg[id] = m === "avg";
+    toast("Efficiency at " + storeName(id) + ": " + (m === "avg" ? "store average only" : m === "top3" ? "top 3 only" : "everyone"));
+  }catch(err){ console.warn("Efficiency:", err); toast("Couldn't change it. Nothing was changed. Try again.", true); }
+  finally{ EF.saving = false; render(true); }
 });
 
 /* --- All stores --- */
@@ -4658,8 +4902,53 @@ function viewSettings(){
       products().map(p => '<span class="pill" style="font-size:15px;padding:6px 6px 6px 12px">' + esc(p) + ' <button class="x" style="width:28px;height:28px;font-size:16px" data-action="del-prod" data-p="' + esc(p) + '" aria-label="Remove ' + esc(p) + '">×</button></span>').join("") +
       '</div><form class="set-item" data-form="add-prod"><input class="input" name="label" placeholder="Add a product" required><button class="btn primary" type="submit">Add</button></form></div>' +
     '<div class="panel"><h3 style="font-size:22px">Setting up a shop TV</h3><p class="muted" style="margin-bottom:0">On the TV’s browser or a cheap stick PC, open this board, choose <b>Detail shop</b>, enter that store’s code, then tap <b>TV mode</b> and <b>Turn on chime</b>. It remembers everything after that.</p></div>' +
-    reviewsSwitchPanel() + usedSwitchPanel() + loanerSwitchPanel() + tvTickSwitchPanel() + dpSwitchPanel() + fdSwitchPanel() + alertsPanel() + vsSetupPanel() + '<div class="panel"><h3 style="font-size:22px">Housekeeping</h3><p class="muted">Delivered units older than 90 days can be cleared to keep the board fast. Everything from the last 90 days stays for the View store averages.</p><button class="btn" data-action="cleanup">Clear old delivered units</button></div></div>';
+    reviewsSwitchPanel() + usedSwitchPanel() + loanerSwitchPanel() + tvTickSwitchPanel() + effSwitchPanel() + dpSwitchPanel() + fdSwitchPanel() + alertsPanel() + vsSetupPanel() + '<div class="panel"><h3 style="font-size:22px">Housekeeping</h3><p class="muted">Delivered units older than 90 days can be cleared to keep the board fast. Everything from the last 90 days stays for the View store averages.</p><button class="btn" data-action="cleanup">Clear old delivered units</button></div></div>';
 }
+
+/* --- Setup page sections ---
+   Groups the Setup panels under a small menu so only one section shows at a time (no long scroll).
+   Only hides/shows the panels already drawn; every switch, field and button works exactly as before.
+   If anything goes wrong here, the full page simply shows like it always did. */
+const SETUP_GRPS = [
+  ["stores", "Stores & access", ["Stores", "Access codes", "Setting up a shop TV"]],
+  ["features", "Board features", ["Delivery reviews", "Used cars", "Retired loaners", "Damage photos", "Finance paperwork", "Protection products"]],
+  ["tv", "Shop TV", ["Shop TV numbers ticker", "Detailer efficiency"]],
+  ["alerts", "Alerts & View store", ["Late alerts", "Dealership View store"]],
+  ["house", "Housekeeping", ["Housekeeping"]]
+];
+function setupGrpOf(title){
+  const t = String(title || "").trim().toLowerCase();
+  for (const g of SETUP_GRPS) if (g[2].some(x => t === x.toLowerCase() || t.indexOf(x.toLowerCase()) === 0)) return g[0];
+  return "features";   // anything new lands under Board features
+}
+function setupShow(m){
+  const cur = S.setGrp || "stores";
+  m.querySelectorAll(".settings > .panel").forEach(pn => { pn.hidden = pn.dataset.grp !== cur; });
+  m.querySelectorAll("[data-setgrp]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.setgrp === cur)));
+}
+function setupTidy(m){
+  try{
+    const wrap = m.querySelector(".settings"); if (!wrap) return;
+    const panels = [...wrap.querySelectorAll(":scope > .panel")]; if (panels.length < 4) return;
+    const used = new Set();
+    panels.forEach(pn => { const g = setupGrpOf((pn.querySelector("h3") || {}).textContent); pn.dataset.grp = g; used.add(g); });
+    if (!S.setGrp) S.setGrp = LS.get("setGrp", "stores");
+    if (!used.has(S.setGrp)) S.setGrp = SETUP_GRPS.find(g => used.has(g[0]))[0];
+    const nav = document.createElement("div");
+    nav.className = "set-nav"; nav.setAttribute("role", "group"); nav.setAttribute("aria-label", "Setup sections");
+    nav.innerHTML = SETUP_GRPS.filter(g => used.has(g[0])).map(g => '<button type="button" data-setgrp="' + g[0] + '">' + esc(g[1]) + '</button>').join("");
+    const h2 = wrap.querySelector(":scope > h2");
+    if (h2) h2.after(nav); else wrap.prepend(nav);
+    setupShow(m);
+  }catch(e){ console.warn("Setup sections:", e); try{ m.querySelectorAll(".settings > .panel").forEach(pn => { pn.hidden = false; }); m.querySelector(".set-nav")?.remove(); }catch(e2){} }
+}
+// Shortcut buttons elsewhere ("Add stores", "Choose what dealerships see") open Setup on the right section.
+document.addEventListener("click", e => { const g = e.target.closest("[data-setgo]"); if (g){ S.setGrp = g.dataset.setgo; LS.set("setGrp", S.setGrp); } }, true);
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-setgrp]"); if (!b) return;
+  S.setGrp = b.dataset.setgrp; LS.set("setGrp", S.setGrp);
+  const m = $("#main"); setupShow(m); window.scrollTo(0, 0);
+});
 
 /* --- TV remote: the Back button closes pop-ups ---
    On the TV, opening a car adds a step to the browser history so the remote's Back button closes it
