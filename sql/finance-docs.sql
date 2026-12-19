@@ -151,6 +151,12 @@ returns boolean language sql stable set search_path = public as $$
     (to_timestamp(ms::bigint / 1000.0) at time zone 'America/Denver')::date = (now() at time zone 'America/Denver')::date;
 $$;
 
+-- Delivered in the last 48 hours? (finance can still add paperwork)
+create or replace function public.ts_fd_recent(ms text)
+returns boolean language sql stable set search_path = public as $$
+  select coalesce(ms, '') ~ '^\d+$' and to_timestamp(ms::bigint / 1000.0) > now() - interval '48 hours';
+$$;
+
 -- The car's details, copied onto paperwork so search works for 90 days.
 create or replace function public.ts_fd_snap(j jsonb)
 returns jsonb language sql immutable set search_path = public as $$
@@ -271,8 +277,8 @@ begin
 end $$;
 
 -- Step 2: put it together, check the fingerprint, save. Safe to call twice (returns the same PDF).
--- Delivered today -> the car goes back on the board as a Finance add-on.
--- Delivered before today -> refused (bring the paper to the shop).
+-- Delivered in the last 48 hours -> the car goes back on the board as a Finance add-on.
+-- Delivered longer ago -> refused (bring the paper to the shop).
 create or replace function public.ts_fd_up_done(tok text, upid uuid, job text, nm text, who text, parts int, sha text)
 returns uuid language plpgsql security definer set search_path = public as $$
 declare j jsonb; st text; r text; b64 text; n int; raw bytea; sn jsonb;
@@ -292,7 +298,7 @@ begin
   if encode(substring(raw from 1 for 5), 'escape') <> '%PDF-' then raise exception 'not_pdf'; end if;
   if lower(coalesce(sha, '')) <> encode(sha256(raw), 'hex') then raise exception 'bad_file'; end if;
   if j->>'status' = 'delivered' and coalesce((j->>'finAddon')::boolean, false) = false then
-    if not ts_fd_today(j->>'deliveredAt') then raise exception 'too_old'; end if;
+    if not ts_fd_recent(j->>'deliveredAt') then raise exception 'too_old'; end if;
     update jobs set data = data || jsonb_build_object('finAddon', true) where id::text = job;
   end if;
   sn := ts_fd_snap(j);
@@ -537,7 +543,7 @@ begin
   end if;
 end $$;
 
-revoke all on function public.ts_fd_on(text), public.ts_fd_role(text, text), public.ts_fd_mark(text), public.ts_fd_today(text), public.ts_fd_snap(jsonb)
+revoke all on function public.ts_fd_on(text), public.ts_fd_role(text, text), public.ts_fd_mark(text), public.ts_fd_today(text), public.ts_fd_recent(text), public.ts_fd_snap(jsonb)
   from public, anon, authenticated;
 grant execute on function
   public.ts_fd_pass(text, text), public.ts_fd_pass_ok(text, text), public.ts_fd_has_fcode(text), public.ts_fd_pending(text), public.ts_fd_check(text),

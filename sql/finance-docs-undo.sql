@@ -25,7 +25,7 @@ drop function if exists
   public.ts_fd_override(text, text, text, text), public.ts_fd_del(text, uuid),
   public.ts_inv_add(text, uuid, text, text, text, text), public.ts_inv_add(text, text, text, text, text), public.ts_inv_del(text, uuid),
   public.ts_fd_catch(text, timestamptz), public.ts_fcodes_get(text), public.ts_fcode_set(text, text, text),
-  public.ts_fd_on(text), public.ts_fd_role(text, text), public.ts_fd_mark(text), public.ts_fd_today(text), public.ts_fd_snap(jsonb);
+  public.ts_fd_on(text), public.ts_fd_role(text, text), public.ts_fd_mark(text), public.ts_fd_today(text), public.ts_fd_recent(text), public.ts_fd_snap(jsonb);
 
 drop table if exists public.finance_docs;
 drop table if exists public.invoice_photos;
