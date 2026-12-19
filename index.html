@@ -323,6 +323,12 @@ main[data-view="view"]{ max-width:1800px; }
 .tk b{ font-weight:800; margin-right:4px; } .tk em{ font-style:normal; color:var(--shop-muted); margin-left:4px; }
 .tk.up b{ color:var(--shop-ok); } .tk.dn b{ color:var(--shop-bad); } .tk.rd b{ color:var(--shop-ready); } .tk.nw b{ color:var(--shop-warn); }
 @media (prefers-reduced-motion: reduce){ .tk-run{ animation:none; } .tm-ticker{ overflow-x:auto; } }
+/* Shop TV stats ticker (switch per store) */
+.tvt{ overflow:hidden; white-space:nowrap; background:#07111c; border:1px solid var(--shop-line); border-radius:12px; margin:0 0 14px; padding:10px 0; }
+.tvt .tk{ font-size:24px; margin-right:70px; color:var(--shop-ink); }
+.tvt .tk em{ font-size:20px; }
+body.tv .tvt .tk{ font-size:30px; } body.tv .tvt .tk em{ font-size:24px; }
+@media (prefers-reduced-motion: reduce){ .tvt{ overflow-x:auto; } }
 .tm-kpis{ display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px; margin-bottom:10px; }
 .tm-k{ background:var(--shop-card); border:1px solid var(--shop-line); border-radius:10px; padding:10px 12px; display:grid; gap:2px; align-content:start; }
 .tm-k span{ font-size:12px; font-weight:700; color:var(--shop-muted); text-transform:uppercase; letter-spacing:.05em; }
@@ -625,6 +631,20 @@ const storeName = id => (stores().find(s => s.id === id) || {}).name || "Unknown
 const byStore = (id) => S.jobs.filter(j => (id === "*" || j.store === id) && corpOk(j.store));
 const activeJobs = id => byStore(id).filter(j => j.status !== "delivered");
 
+// Closed: Saturday 8 pm to Monday 8 am (this device's local time, Mountain). Used-car clocks don't count that time
+// (deliveries always use real time). The used-car late emails use the same window on the server (ts_closed_ms).
+function closedMs(a, b){
+  if (!(b > a)) return 0;
+  const d = new Date(a); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 1) % 7);   // the Saturday on or before a
+  let t = 0;
+  for (let i = 0; i < 60 && d.getTime() < b; i++, d.setDate(d.getDate() + 7)){
+    const s = new Date(d); s.setHours(20, 0, 0, 0);
+    const e = new Date(d); e.setDate(e.getDate() + 2); e.setHours(8, 0, 0, 0);
+    t += Math.max(0, Math.min(b, e.getTime()) - Math.max(a, s.getTime()));
+  }
+  return t;
+}
+const bizMs = (a, b) => b > a ? b - a - closedMs(a, b) : 0;          // open time from a to b
 function urgency(j, now){
   if (j.status === "ready") return "ready";
   if (j.status === "delivered") return "";
@@ -641,7 +661,10 @@ const jobNoKeys = j => !!(j && j.noKeys) && (j.status === "queued" || j.status =
 const jobKeysAt = (j, now) => Math.min(now, j.noKeys.at || now);
 const jobClockNow = (j, now) => jobStopped(j) ? j.readyAt : jobNoKeys(j) ? jobKeysAt(j, now) : now;
 const jobOnBoard = (j, now) => Math.max(0, jobClockNow(j, now) - (j.createdAt || now) - (j.pausedMs || 0));
-const jobTurn = j => j.readyAt ? Math.max(0, j.readyAt - j.createdAt - (j.pausedMs || 0)) : null;
+// Time to delivery: starts when the car was added, or 1 hour before its Ready by time if that's later
+// (a car put on the board this morning for tomorrow 9am starts at 8am tomorrow).
+const jobStart = j => Math.max(j.createdAt || 0, j.dueAt ? j.dueAt - HOUR : 0);
+const jobTurn = j => { if (!j.readyAt) return null; const st = jobStart(j); return Math.max(0, j.readyAt - st - (st === j.createdAt ? (j.pausedMs || 0) : 0)); };
 function dueText(j, now){
   if (!j.dueAt) return "—";
   if (jobStopped(j)){ const l = j.dueAt - j.readyAt; return l >= -MIN ? "ready on time" : "ready " + fmtDur(-l) + " late"; }
@@ -1148,9 +1171,9 @@ function usedClockPatch(u, next, now){
   else if (was && will && !u.clockStop) p.clockStop = usedStopAt(u) || now;
   return p;
 }
-const usedTotal = u => Math.max(0, (usedStopAt(u) || u.doneAt || 0) - (u.createdAt || 0) - (u.pausedMs || 0));
+const usedTotal = u => Math.max(0, bizMs(u.createdAt || 0, usedStopAt(u) || u.doneAt || 0) - (u.pausedMs || 0));
 function usedClock(u, now){
-  const end = usedStopped(u) ? (usedStopAt(u) || now) : now, age = Math.max(0, end - (u.createdAt || end) - (u.pausedMs || 0));
+  const end = usedStopped(u) ? (usedStopAt(u) || now) : now, age = Math.max(0, bizMs(u.createdAt || end, end) - (u.pausedMs || 0));
   const lvl = age < USED_GOAL ? "ok" : age < USED_MAX ? "warn" : "bad";
   let txt;
   if (u.stage === "done") txt = "Completed in " + fmtDur(age);
@@ -1532,7 +1555,7 @@ function usedModal(){
       '<dl class="times">' + (u.vin ? '<div><dt>VIN</dt><dd>' + esc(u.vin) + '</dd></div>' : "") +
       '<div><dt>Detailer</dt><dd>' + esc(u.detailer || "Not assigned") + '</dd></div>' +
       '<div><dt>Added</dt><dd>' + esc(fmtTime(u.createdAt)) + '</dd></div><div><dt>Added by</dt><dd>' + esc(u.addedBy || "—") + '</dd></div>' +
-      (u.stage !== "done" ? '<div><dt>In this stage</dt><dd>' + esc(fmtDur(now - (u.stageAt || u.createdAt))) + '</dd></div>' : "") +
+      (u.stage !== "done" ? '<div><dt>In this stage</dt><dd>' + esc(fmtDur(bizMs(u.stageAt || u.createdAt || now, now))) + '</dd></div>' : "") +
       (u.doneAt ? '<div><dt>Done</dt><dd>' + esc(fmtTime(u.doneAt)) + '</dd></div>' + (u.reclean ? "" : '<div><dt>Total time</dt><dd>' + esc(fmtDur(usedTotal(u))) + '</dd></div>') : "") + '</dl>' +
       (u.notes ? '<p style="margin:12px 0 0"><b>Notes:</b> ' + esc(u.notes) + '</p>' : "") +
       ((p.add && w) ? '<button class="btn" data-action="u-edit" data-id="' + esc(u.id) + '" style="margin-top:12px">✎ Edit details</button>' : "") + '</div>' +
@@ -2790,15 +2813,15 @@ async function submitAdd(f){
 function viewQueue(){
   const now = Date.now(), all = byStore(S.store), p = perms(S.role);
   const fa = j => fdAddon(j) && fdOn(j.store);   // finance add-on: delivered, but back on the board
+  // Finance at a store with finance paperwork ON: just two lists, With Teph Seal / Delivered (last 48 hours).
+  const finSplit = S.role === "finance" && fdOn(S.store);
   const groups = {
     active: all.filter(j => j.status === "queued" || j.status === "working"),
     ready: all.filter(j => j.status === "ready" || fa(j)),
-    today: all.filter(j => j.status === "delivered" && isToday(j.deliveredAt) && !fa(j)),
+    today: all.filter(j => j.status === "delivered" && (finSplit ? fdRecent(j) : isToday(j.deliveredAt)) && !fa(j)),
     all: all.filter(j => j.status !== "delivered" || fa(j))
   };
   const labels = { all:"Everything open", active:"In the shop", ready:"Ready for delivery", today:"Delivered today" };
-  // Finance at a store with finance paperwork ON: just two lists, With Teph Seal / Delivered (today).
-  const finSplit = S.role === "finance" && fdOn(S.store);
   let fkeys = ["all","active","ready","today"];
   if (finSplit){ labels.all = "With Teph Seal"; labels.today = "Delivered"; fkeys = ["all","today"]; if (S.filter !== "today") S.filter = "all"; }
   let list = groups[S.filter] || groups.all;
@@ -2826,7 +2849,7 @@ function viewQueue(){
   }).join("");
   return '<div class="row"><h2>' + esc(title) + '</h2><span class="spacer"></span>' + (p.add && S.canWrite ? '<button class="btn primary" data-action="tab" data-tab="add">+ Add sold unit</button>' : "") + '</div>' +
     '<div class="filters" role="group" aria-label="Filter">' + fkeys.map(k => '<button class="filter" data-action="filter" data-f="' + k + '" aria-pressed="' + (S.filter === k) + '">' + labels[k] + ' (' + groups[k].length + ')</button>').join("") + '</div>' +
-    (rows ? '<div class="list">' + rows + '</div>' : '<div class="empty panel"><h3>Nothing here</h3><p>' + (S.filter === "today" ? "No units delivered yet today." : "No units in this list right now.") + '</p></div>');
+    (rows ? '<div class="list">' + rows + '</div>' : '<div class="empty panel"><h3>Nothing here</h3><p>' + (S.filter === "today" ? (finSplit ? "No units delivered in the last 48 hours." : "No units delivered yet today.") : "No units in this list right now.") + '</p></div>');
 }
 function nextStep(j){
   const p = perms(S.role);
@@ -3131,12 +3154,12 @@ function viewBoard(){
       '<dl class="card-stats"><div><dt>Salesperson</dt><dd>' + esc(j.salesperson || "—") + '</dd></div>' +
       (fa ? '<div><dt>Delivered ' + esc(fmtTime(j.deliveredAt)) + '</dt><dd>No timer</dd></div>' : j.status === "ready" ? '<div><dt>Ready at ' + esc(fmtTime(j.readyAt)) + '</dt><dd class="' + (j.dueAt && j.readyAt > j.dueAt + MIN ? "due-bad" : "due-ok") + '">' + esc(dueText(j, now)) + '</dd></div>'
         : '<div><dt>Due ' + esc(fmtTime(j.dueAt)) + '</dt><dd class="' + dueCls + '">' + esc(dueText(j, now)) + '</dd></div>') +
-      (fa ? "" : '<div><dt>' + (jobStopped(j) ? "Turn time" : "On board") + '</dt><dd>' + esc(fmtDur(jobOnBoard(j, now))) + '</dd></div>') + '</dl>' +
+      (fa ? "" : '<div><dt>' + (jobStopped(j) ? "Turn time" : "On board") + '</dt><dd>' + esc(fmtDur(jobStopped(j) ? jobTurn(j) : jobOnBoard(j, now))) + '</dd></div>') + '</dl>' +
       (j.products && j.products.length ? '<div class="prods">' + j.products.map(p => '<span class="prod">' + esc(p) + '</span>').join("") + '</div>' : "") +
       (j.notes ? '<div class="vcolor" style="margin-top:8px;font-size:16px">Note: ' + esc(j.notes) + '</div>' : "") +
       '</button>';
   };
-  const inner = '<div class="board-head">' + (S.tv ? '<div class="board-logo">' + logoHTML(true) + '</div>' : "") +
+  const inner = tvTickHTML(S.store, now) + '<div class="board-head">' + (S.tv ? '<div class="board-logo">' + logoHTML(true) + '</div>' : "") +
     '<h2>' + esc(title) + '</h2><span class="clock">' + esc(new Date().toLocaleTimeString([], {hour:"numeric", minute:"2-digit"})) + '</span>' +
     (over ? '<span class="flag rush" style="font-size:18px;padding:4px 12px">' + over + ' overdue</span>' : "") +
     (S.online === false ? '<span class="flag rush" style="font-size:18px;padding:4px 12px">Offline, reconnecting…</span>' : "") +
@@ -3153,6 +3176,88 @@ function viewBoard(){
   return (strip ? '<section class="board has-used"><div class="board-main">' + inner + '</div>' + strip + '</section>' : '<section class="board">' + inner + '</section>') +
     (S.tv ? '<button class="tv-exit" data-action="tv">Exit TV mode</button>' : "");
 }
+
+/* ============================================================
+   SHOP TV STATS TICKER (add-on, switch per store: feature_flags 'tvstats:<storeId>')
+   Scrolls across the top of that store's board: time to delivery vs the region, used-car time vs the region,
+   and units delivered in the last 7 open days with the pace vs the 7 before. Sundays don't count.
+   Off, missing or unreachable = nothing shows and the board is exactly as before.
+   ============================================================ */
+const TVT = { flags: {}, ok: false, stats: null, at: 0, busy: false, saving: false };
+function tvtSafe(fn, d){ try{ const v = fn(); return v == null ? d : v; }catch(e){ console.warn("TV ticker:", e); return d; } }
+function tvTickOn(store){ return TVT.ok && !!store && store !== "*" && TVT.flags[store] === true; }
+// t moved back n open days (Sundays skipped), same time of day
+function openDaysBack(t, n){ const d = new Date(t); for (let i = 0, g = 0; i < n && g < 40; g++){ d.setDate(d.getDate() - 1); if (d.getDay() !== 0) i++; } return d.getTime(); }
+async function tvtTick(){
+  if (TVT.busy || !db) return;
+  TVT.busy = true;
+  try{
+    const { data, error } = await db.from("feature_flags").select("key,enabled").like("key", "tvstats:%");
+    if (!error){
+      const f = {}; (data || []).forEach(r => { f[r.key.slice(8)] = !!r.enabled; });
+      const changed = !TVT.ok || JSON.stringify(f) !== JSON.stringify(TVT.flags);
+      TVT.flags = f; TVT.ok = true;
+      if (changed && (S.view === "board" || (S.view === "settings" && !typingNow()))) render(true);
+    }
+    if (tvTickOn(S.store) && Date.now() - TVT.at > 10 * MIN){
+      const r = await db.rpc("ts_tv_stats");
+      if (!r.error && r.data){ TVT.stats = r.data; TVT.at = Date.now(); if (S.view === "board") render(true); }
+      else TVT.at = Date.now() - 8 * MIN;   // try again in ~2 minutes, keep the last numbers
+    }
+  }catch(e){ console.warn("TV ticker:", e); }
+  finally{ TVT.busy = false; }
+}
+{
+  let started = false;
+  setInterval(() => { if (!S.loaded || started) return; started = true; tvtTick(); setInterval(tvtTick, 60000); }, 1000);
+}
+function tvTickHTML(store, now){
+  return tvtSafe(() => {
+    if (!tvTickOn(store)) return "";
+    const items = [], st = TVT.stats, mine = st && st.stores && st.stores[store], reg = st && st.region;
+    const vs = (m, r) => m <= r ? "up" : "dn";
+    if (mine && reg && mine.dn > 0 && reg.dn > 0)
+      items.push('<span class="tk ' + vs(mine.del, reg.del) + '"><b>TIME TO DELIVERY</b> ' + esc(fmtDur(mine.del)) + ' <em>avg · 30 days</em> &nbsp;·&nbsp; Region ' + esc(fmtDur(reg.del)) + '</span>');
+    if (mine && reg && mine.un > 0 && reg.un > 0 && uSafe(() => usedOn(store), false))
+      items.push('<span class="tk ' + vs(mine.used, reg.used) + '"><b>USED CARS</b> ' + esc(fmtDur(mine.used)) + ' <em>avg to complete · 30 days</em> &nbsp;·&nbsp; Region ' + esc(fmtDur(reg.used)) + '</span>');
+    const t7 = openDaysBack(now, 7), t14 = openDaysBack(now, 14);
+    const del = byStore(store).filter(j => j.status === "delivered" && j.deliveredAt);
+    const cur = del.filter(j => j.deliveredAt >= t7 && j.deliveredAt <= now).length, prev = del.filter(j => j.deliveredAt >= t14 && j.deliveredAt < t7).length;
+    const pct = prev ? Math.round((cur - prev) / prev * 100) : null;
+    items.push('<span class="tk ' + (pct == null || pct === 0 ? "rd" : pct > 0 ? "up" : "dn") + '"><b>SOLD UNITS · LAST 7 DAYS</b> ' + cur +
+      (pct == null ? "" : pct === 0 ? ' <em>same pace as the 7 days before</em>' : ' <b>' + (pct > 0 ? "▲ " : "▼ ") + Math.abs(pct) + '%</b> <em>' + (pct > 0 ? "faster" : "slower") + ' pace than the 7 days before</em>') + '</span>');
+    const run = items.join("");
+    const sec = Math.max(25, items.length * 12);
+    return '<div class="tvt" aria-label="Store numbers"><div class="tk-run" style="animation-duration:' + sec + 's;animation-delay:-' + ((now / 1000) % sec).toFixed(1) + 's">' + run + run + run + run + '</div></div>';
+  }, "");
+}
+function tvTickSwitchPanel(){
+  return tvtSafe(() => {
+    if (S.role !== "area") return "";
+    let h = '<div class="panel"><h3 style="font-size:22px">Shop TV numbers ticker</h3><p class="muted">Scrolls across the top of that store’s board: average time to delivery vs the region, average used-car time vs the region, and units delivered in the last 7 days with the pace vs the 7 days before. Region = every store on the board. Sundays don’t count. Off means that store’s board looks exactly like today.</p>';
+    if (!TVT.ok) return h + '<div class="warn-box">The ticker switches aren’t reachable right now. The ticker stays off until they are.</div></div>';
+    const dis = TVT.saving ? " disabled" : "";
+    return h + '<div class="set-list">' + stores().map(s => {
+      const on = TVT.flags[s.id] === true;
+      return '<div class="set-item"><span style="flex:1;font-weight:600">' + esc(s.name) + '</span>' +
+        '<span style="width:44px;font-weight:700;color:' + (on ? "var(--ok)" : "var(--muted)") + '">' + (on ? "ON" : "OFF") + '</span>' +
+        '<button class="btn' + (on ? "" : " primary") + '" style="width:110px" data-action="tvt-flag" data-id="' + esc(s.id) + '"' + dis + '>' + (on ? "Turn off" : "Turn on") + '</button></div>';
+    }).join("") + '</div></div>';
+  }, "");
+}
+document.addEventListener("click", async e => {
+  const t = e.target.closest('[data-action="tvt-flag"]'); if (!t) return;
+  if (S.role !== "area" || TVT.saving) return;
+  const id = t.dataset.id, next = TVT.flags[id] !== true;
+  TVT.saving = true; t.disabled = true;
+  try{
+    if (db) await flagsSave([{ key: "tvstats:" + id, enabled: next }]);
+    TVT.flags[id] = next; if (next) TVT.at = 0;
+    toast("Shop TV ticker " + (next ? "on" : "off") + " at " + storeName(id));
+    if (next) tvtTick();
+  }catch(err){ console.warn("TV ticker:", err); toast("Couldn't change the switch. Nothing was changed. Try again.", true); }
+  finally{ TVT.saving = false; render(true); }
+});
 
 /* --- All stores --- */
 function storeStats(id, now){
@@ -3540,6 +3645,9 @@ function fdTok(store){
 function fdPassKind(){ return FD.pass && FD.pass.store === S.store ? FD.pass.kind : null; }
 function fdSetPass(p){ FD.pass = p; LS.set("fdPass", p); }
 const fdAddon = j => !!(j && j.finAddon && j.status === "delivered");
+// Finance can add paperwork to a delivered car for 48 hours after delivery (the server checks this too).
+const FD_ADDON_MS = 48 * 3600000;
+const fdRecent = j => !!(j && j.deliveredAt && Date.now() - j.deliveredAt < FD_ADDON_MS);
 function fdAddons(id){ return fdSafe(() => byStore(id).filter(j => fdAddon(j) && fdOn(j.store)), []); }
 function fdMerge(a, b){ const seen = {}; return a.concat(b).filter(x => seen[x.id] ? false : (seen[x.id] = true)); }
 function fdDocsFor(id){ return fdMerge(FD.docs.filter(d => d.job_id === id), (FD.jobDocs[id] || {}).docs || []); }
@@ -3560,7 +3668,7 @@ const fdMe = () => String(S.me || (S.role === "area" ? "Area manager" : S.role =
 function fdErr(e){
   const m = (e && e.message) || "";
   if (/need_pass/.test(m)) return "This device needs the store code again to open paperwork.";
-  if (/too_old/.test(m)) return "That car was delivered before today. Bring the paper to the shop.";
+  if (/too_old/.test(m)) return "That car was delivered more than 48 hours ago. Bring the paper to the shop.";
   if (/two_max/.test(m)) return "That car already has 2 invoice photos.";
   if (/need_sig/.test(m)) return "Sign and type your name first.";
   if (/not_allowed/.test(m)) return "Only an area manager can delete signed paperwork.";
@@ -3707,8 +3815,8 @@ function fdSection(j){
         ((area || (S.role === "finance" && d.status === "needs" && S.canWrite)) ? '<button class="btn danger" data-action="fd-del" data-id="' + esc(d.id) + '">' + (FD.delAsk === d.id ? "Tap again" : "Delete") + '</button>' : "") + '</div>';
     }).join("") + '</div>' : '<p class="muted" style="margin:0 0 10px">No finance PDFs on this car.' + (S.role === "finance" ? "" : " No PDF means nothing to sign.") + '</p>';
     if (fdCanUpload()){
-      const old = j.status === "delivered" && !fdAddon(j) && !isToday(j.deliveredAt);
-      h += old ? '<p class="muted" style="margin:6px 0 10px">Delivered before today: bring the paper to the shop.</p>'
+      const old = j.status === "delivered" && !fdAddon(j) && !fdRecent(j);
+      h += old ? '<p class="muted" style="margin:6px 0 10px">Delivered more than 48 hours ago: bring the paper to the shop.</p>'
         : '<div class="row" style="margin:6px 0 10px"><button class="btn primary" data-action="fd-up" data-id="' + esc(j.id) + '"' + (FD.busy ? " disabled" : "") + '>' + (FD.busy ? esc(FD.upMsg || "Uploading…") : "+ Upload PDF for us to sign") + '</button></div>';
     }
     if (area && pend > 0 && S.canWrite)
@@ -4550,7 +4658,7 @@ function viewSettings(){
       products().map(p => '<span class="pill" style="font-size:15px;padding:6px 6px 6px 12px">' + esc(p) + ' <button class="x" style="width:28px;height:28px;font-size:16px" data-action="del-prod" data-p="' + esc(p) + '" aria-label="Remove ' + esc(p) + '">×</button></span>').join("") +
       '</div><form class="set-item" data-form="add-prod"><input class="input" name="label" placeholder="Add a product" required><button class="btn primary" type="submit">Add</button></form></div>' +
     '<div class="panel"><h3 style="font-size:22px">Setting up a shop TV</h3><p class="muted" style="margin-bottom:0">On the TV’s browser or a cheap stick PC, open this board, choose <b>Detail shop</b>, enter that store’s code, then tap <b>TV mode</b> and <b>Turn on chime</b>. It remembers everything after that.</p></div>' +
-    reviewsSwitchPanel() + usedSwitchPanel() + loanerSwitchPanel() + dpSwitchPanel() + fdSwitchPanel() + alertsPanel() + vsSetupPanel() + '<div class="panel"><h3 style="font-size:22px">Housekeeping</h3><p class="muted">Delivered units older than 90 days can be cleared to keep the board fast. Everything from the last 90 days stays for the View store averages.</p><button class="btn" data-action="cleanup">Clear old delivered units</button></div></div>';
+    reviewsSwitchPanel() + usedSwitchPanel() + loanerSwitchPanel() + tvTickSwitchPanel() + dpSwitchPanel() + fdSwitchPanel() + alertsPanel() + vsSetupPanel() + '<div class="panel"><h3 style="font-size:22px">Housekeeping</h3><p class="muted">Delivered units older than 90 days can be cleared to keep the board fast. Everything from the last 90 days stays for the View store averages.</p><button class="btn" data-action="cleanup">Clear old delivered units</button></div></div>';
 }
 
 /* --- TV remote: the Back button closes pop-ups ---
