@@ -3292,17 +3292,26 @@ function effTabOn(role){
 const EF_DAY = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 const effDayStart = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
 // What the numbers cover, from the day they were typed in: Thursday = Mon–Wed. Monday = last week's final numbers.
-function effCovers(at){
+// Monday 12:00 am of the week t falls in (weeks run Monday to Saturday; Sunday counts with the week before it)
+function effWeek(t){ const d = new Date(t); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return d.getTime(); }
+// Numbers typed on a Monday are last week's finals; numbers typed in an earlier week are last week's too.
+function effLastWeek(at, now){ return new Date(at).getDay() === 1 || effWeek(at) < effWeek(now == null ? Date.now() : now); }
+function effCovers(at, now){
   const dw = new Date(at).getDay();
   if (dw === 1) return "last week · final";
-  if (dw === 0) return "week to date · thru Sat";
-  return "week to date · thru " + EF_DAY[dw - 1];
+  const thru = dw === 0 ? "Sat" : EF_DAY[dw - 1];
+  return (effLastWeek(at, now) ? "last week · thru " : "week to date · thru ") + thru;
 }
 // Fresh = typed in within the last 2 open days (Sundays don't count). Older numbers never show.
 function effFresh(at, now){ return !!at && effDayStart(at) >= effDayStart(openDaysBack(now, 2)); }
+// Still on the store's detailer list? (someone removed from the list drops off the ticker and the lists right away)
+function effOnList(store){
+  const a = Array.isArray(EF.det[store]) ? EF.det[store] : null, b = U.loaded && Array.isArray(U.detailers[store]) ? U.detailers[store] : null;
+  return n => (!a || a.includes(n)) && (!b || b.includes(n));
+}
 function effList(store){
-  const r = EF.rows[store], v = (r && r.vals) || {};
-  return Object.keys(v).map(n => ({ n, p: Number(v[n]) })).filter(x => x.n && isFinite(x.p)).sort((a, b) => b.p - a.p || a.n.localeCompare(b.n));
+  const r = EF.rows[store], v = (r && r.vals) || {}, ok = effOnList(store);
+  return Object.keys(v).map(n => ({ n, p: Number(v[n]) })).filter(x => x.n && isFinite(x.p) && ok(x.n)).sort((a, b) => b.p - a.p || a.n.localeCompare(b.n));
 }
 const effPct = p => (Math.round(p * 10) / 10) + "%";
 async function effTick(){
@@ -3324,7 +3333,7 @@ async function effTick(){
       if (!r.error){
         const rows = Object.assign({}, EF.rows), det = Object.assign({}, EF.det);
         (r.data || []).forEach(x => { if (x.id.indexOf("eff:") === 0) rows[x.id.slice(4)] = x.data || {}; else det[x.id.slice(10)] = (x.data && x.data.names) || []; });
-        if (JSON.stringify(rows) !== JSON.stringify(EF.rows)) changed = true;
+        if (JSON.stringify(rows) !== JSON.stringify(EF.rows) || JSON.stringify(det) !== JSON.stringify(EF.det)) changed = true;
         EF.rows = rows; EF.det = det; EF.at = Date.now();
       }
     }
@@ -3347,7 +3356,7 @@ function effTickItem(store, now){
     if (S.role === "sales" || S.role === "finance") return null;   // detailer pay numbers stay with Teph Seal (shop TV, area managers, corporate)
     const r = EF.rows[store]; if (!r || !effFresh(r.at, now)) return null;
     const list = effList(store); if (!list.length) return null;
-    const mode = effMode(store), lbl = '<b class="ef-lbl">EFFICIENCY</b> <em>' + (new Date(r.at).getDay() === 1 ? "last week" : "week to date") + '</em> &nbsp;';   // short label on the TV
+    const mode = effMode(store), lbl = '<b class="ef-lbl">EFFICIENCY</b> <em>' + (effLastWeek(r.at, now) ? "last week" : "week to date") + '</em> &nbsp;';   // short label on the TV
     const a = list.reduce((s, x) => s + x.p, 0) / list.length;
     const avgTxt = '<span class="ef-name">Store average ' + esc(effPct(a)) + '</span>';
     let body, len;
@@ -3369,7 +3378,8 @@ function effOverview(){
   const rows = [];
   ids.forEach(id => {
     const r = EF.rows[id] || {}, v = r.vals || {}, today = !!r.at && effDayStart(r.at) === effDayStart(now);
-    const names = [...new Set(((EF.det[id] && EF.det[id].length ? EF.det[id] : (U.detailers[id] || []))).concat(today ? Object.keys(v) : []))];
+    const onList = effOnList(id);
+    const names = [...new Set(((EF.det[id] && EF.det[id].length ? EF.det[id] : (U.detailers[id] || []))))].filter(onList);
     names.forEach(n => { const has = v[n] != null && isFinite(Number(v[n]));
       rows.push({ n, id, val: today && has ? String(v[n]) : "", last: has ? Number(v[n]) : null, at: r.at || 0 }); });
   });
@@ -3377,7 +3387,7 @@ function effOverview(){
   const multi = ids.length > 1;
   let h = '<div class="panel" style="max-width:860px;margin:0 auto"><h2 style="margin:0 0 4px">Efficiency</h2>' +
     '<p class="muted" style="margin:0">' + (one ? esc(storeName(S.store)) : "All stores") + ' · everyone, A to Z. Today’s numbers count as <b>' + esc(effCovers(now)) + '</b>. ' +
-    'Leave a box blank to skip that person. A store with every box blank keeps its current numbers.</p>';
+    'Leave a box blank to skip that person. A blank box never erases a number already saved today.</p>';
   if (!rows.length) h += '<p class="muted" style="margin-top:12px">No detailers yet.</p>';
   else h += '<div style="overflow-x:auto;margin-top:12px"><table class="ef-tbl" id="efAll"><thead><tr><th>Name</th>' + (multi ? '<th>Store</th>' : '') + '<th class="r">Efficiency</th><th>Last saved</th></tr></thead><tbody>' +
     rows.map(x => { const fresh = x.last != null && effFresh(x.at, now);
@@ -3399,7 +3409,7 @@ function viewEff(){
     const today = r && r.at && effDayStart(r.at) === effDayStart(now);
     const vals = (r && r.vals) || {};
     const names = (EF.det[store] && EF.det[store].length ? EF.det[store] : (U.detailers[store] || [])).slice().sort((a, b) => a.localeCompare(b));
-    const extra = today ? Object.keys(vals).filter(n => !names.includes(n)) : [];   // someone removed from the list after today's entry
+    const extra = [];   // someone removed from the detailer list no longer shows
     const all = names.concat(extra);
     const fmtAt = t => new Date(t).toLocaleDateString([], { weekday: "short", month: "numeric", day: "numeric" }) + ", " + new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     const status = !r || !r.at ? '<p class="muted">Nothing entered yet.</p>'
@@ -3407,7 +3417,7 @@ function viewEff(){
     const covers = effCovers(now);
     let h = '<div class="panel ef-form" style="max-width:640px;margin:0 auto">' +
       '<h2 style="margin:0 0 4px">Efficiency</h2>' +
-      '<p class="muted" style="margin:0 0 8px">' + esc(storeName(store)) + ' · today’s numbers count as <b>' + esc(covers) + '</b>. Leave a box blank to skip that person.</p>' + status;
+      '<p class="muted" style="margin:0 0 8px">' + esc(storeName(store)) + ' · today’s numbers count as <b>' + esc(covers) + '</b>. Leave a box blank to skip that person (a blank box never erases a number already saved today).</p>' + status;
     if (!all.length) h += '<p class="muted">No detailers yet. Add the first one below.</p>';
     h += '<div class="set-list" id="efRows">' + all.map(n => {
       const v = today && vals[n] != null ? String(vals[n]) : "";
@@ -3438,6 +3448,17 @@ function effSwitchPanel(){
   }, "");
 }
 async function effSaveRow(store, row){
+  // Never lose numbers someone else typed in today (screen not loaded yet, or two people at once):
+  // read what's saved now; if it's from today, keep those and let the new boxes win. Blank boxes never erase.
+  if (db){
+    const { data: cur, error: re } = await db.from("used_units").select("data").eq("id", "eff:" + store).maybeSingle();
+    if (re) throw re;
+    const old = cur && cur.data;
+    if (old && old.at && effDayStart(old.at) === effDayStart(row.at) && old.vals) row = Object.assign({}, row, { vals: Object.assign({}, old.vals, row.vals) });
+  } else {
+    const old = EF.rows[store];
+    if (old && old.at && effDayStart(old.at) === effDayStart(row.at) && old.vals) row = Object.assign({}, row, { vals: Object.assign({}, old.vals, row.vals) });
+  }
   if (db){ const { error } = await db.from("used_units").upsert({ id: "eff:" + store, store: USED_SET, data: row, updated_at: new Date().toISOString() }); if (error) throw error; }
   EF.rows[store] = row;
 }
