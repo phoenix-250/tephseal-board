@@ -3360,35 +3360,39 @@ function effTickItem(store, now){
     return { html: '<span class="tk ef">' + lbl + body + '</span>', len };
   }, null);
 }
-// Area manager: every detailer at every store with efficiency ON (or the one store picked at the top), A to Z by name.
+// Area manager: every detailer at every store with efficiency ON (or the one store picked at the top), A to Z by name,
+// each with a box, so one person can fill out the whole region at once. Each store saves on its own row.
 function effOverview(){
   const now = Date.now(), one = S.store && S.store !== "*";
   const ids = (one ? [S.store] : stores().map(s => s.id)).filter(id => effOn(id));
   if (!ids.length) return '<div class="empty"><h3>Efficiency is off' + (one ? " at " + esc(storeName(S.store)) : "") + '</h3><p>Turn it on under Setup → Shop TV.</p></div>';
   const rows = [];
   ids.forEach(id => {
-    const r = EF.rows[id] || {}, v = r.vals || {};
-    const names = [...new Set(((EF.det[id] && EF.det[id].length ? EF.det[id] : (U.detailers[id] || []))).concat(Object.keys(v)))];
-    names.forEach(n => rows.push({ n, id, p: v[n] != null && isFinite(Number(v[n])) ? Number(v[n]) : null, at: r.at || 0 }));
+    const r = EF.rows[id] || {}, v = r.vals || {}, today = !!r.at && effDayStart(r.at) === effDayStart(now);
+    const names = [...new Set(((EF.det[id] && EF.det[id].length ? EF.det[id] : (U.detailers[id] || []))).concat(today ? Object.keys(v) : []))];
+    names.forEach(n => { const has = v[n] != null && isFinite(Number(v[n]));
+      rows.push({ n, id, val: today && has ? String(v[n]) : "", last: has ? Number(v[n]) : null, at: r.at || 0 }); });
   });
   rows.sort((a, b) => a.n.localeCompare(b.n, undefined, { sensitivity: "base" }) || storeName(a.id).localeCompare(storeName(b.id)));
   const multi = ids.length > 1;
-  let h = '<div class="panel" style="max-width:860px;margin:0 auto"><div class="row" style="align-items:flex-start"><div style="flex:1"><h2 style="margin:0 0 4px">Efficiency</h2>' +
-    '<p class="muted" style="margin:0">' + (one ? esc(storeName(S.store)) : "All stores") + ' · everyone, A to Z. Grey = more than 2 days old.</p></div>' +
-    (one ? '<button class="btn primary" data-action="ef-enter">Enter numbers</button>' : '') + '</div>';
-  if (!one) h += '<p class="muted" style="margin:8px 0 0">To enter numbers, pick a store at the top.</p>';
-  if (!rows.length) return h + '<p class="muted" style="margin-top:12px">No detailers yet.</p></div>';
-  h += '<div style="overflow-x:auto;margin-top:12px"><table class="ef-tbl"><thead><tr><th>Name</th>' + (multi ? '<th>Store</th>' : '') + '<th class="r">Efficiency</th><th>Covers</th></tr></thead><tbody>' +
-    rows.map(x => { const fresh = x.p != null && effFresh(x.at, now);
-      return '<tr' + (x.p != null && !fresh ? ' class="old"' : '') + '><td style="font-weight:600">' + esc(x.n) + '</td>' + (multi ? '<td>' + esc(storeName(x.id)) + '</td>' : '') +
-        '<td class="r" style="font-weight:700">' + (x.p == null ? '<span class="muted">—</span>' : esc(effPct(x.p))) + '</td>' +
-        '<td class="muted">' + (x.p == null ? '' : esc(effCovers(x.at))) + '</td></tr>'; }).join("") +
-    '</tbody></table></div></div>';
-  return h;
+  let h = '<div class="panel" style="max-width:860px;margin:0 auto"><h2 style="margin:0 0 4px">Efficiency</h2>' +
+    '<p class="muted" style="margin:0">' + (one ? esc(storeName(S.store)) : "All stores") + ' · everyone, A to Z. Today’s numbers count as <b>' + esc(effCovers(now)) + '</b>. ' +
+    'Leave a box blank to skip that person. A store with every box blank keeps its current numbers.</p>';
+  if (!rows.length) h += '<p class="muted" style="margin-top:12px">No detailers yet.</p>';
+  else h += '<div style="overflow-x:auto;margin-top:12px"><table class="ef-tbl" id="efAll"><thead><tr><th>Name</th>' + (multi ? '<th>Store</th>' : '') + '<th class="r">Efficiency</th><th>Last saved</th></tr></thead><tbody>' +
+    rows.map(x => { const fresh = x.last != null && effFresh(x.at, now);
+      return '<tr><td style="font-weight:600">' + esc(x.n) + '</td>' + (multi ? '<td>' + esc(storeName(x.id)) + '</td>' : '') +
+        '<td class="r"><input class="input" style="width:100px;text-align:right;min-height:40px" type="text" inputmode="decimal" autocomplete="off" aria-label="' + esc(x.n + " efficiency") + '" data-ef-name="' + esc(x.n) + '" data-ef-store="' + esc(x.id) + '" value="' + esc(x.val) + '" placeholder="%"></td>' +
+        '<td class="' + (fresh ? "muted" : "old") + '">' + (x.last == null ? '—' : esc(effPct(x.last)) + ' · ' + esc(effCovers(x.at)) + (fresh ? '' : ' (old)')) + '</td></tr>'; }).join("") +
+    '</tbody></table></div>';
+  h += '<div class="row" style="margin-top:12px"><button class="btn primary" data-action="ef-save-all"' + (EF.saving || !rows.length ? " disabled" : "") + '>Save efficiency</button></div>';
+  h += one ? '<div class="row" style="margin-top:18px;flex-wrap:nowrap"><input class="input" id="efNew" style="flex:1" placeholder="New detailer at ' + esc(storeName(S.store)) + '" autocomplete="off"><button class="btn" data-action="ef-add">Add detailer</button></div>'
+           : '<p class="muted" style="margin:14px 0 0">To add a new detailer, pick their store at the top.</p>';
+  return h + '</div>';
 }
 function viewEff(){
   return efSafe(() => {
-    if (S.role === "area" && !(S.effEnter && S.store && S.store !== "*" && effOn(S.store))) return effOverview();
+    if (S.role === "area") return effOverview();
     if (S.store === "*" || !S.store) return '<div class="empty"><h3>Pick a store</h3><p>Choose a store at the top to enter its efficiency numbers.</p></div>';
     if (!effOn(S.store)) return '<div class="empty"><h3>Efficiency is off at ' + esc(storeName(S.store)) + '</h3><p>' + (S.role === "area" ? "Turn it on under Setup." : "Ask your area manager.") + '</p></div>';
     const store = S.store, r = EF.rows[store] || null, now = Date.now();
@@ -3402,7 +3406,6 @@ function viewEff(){
       : '<p class="muted">Last saved ' + esc(fmtAt(r.at)) + '. ' + (effFresh(r.at, now) ? 'Showing on the shop TV as <b>' + esc(effCovers(r.at)) + '</b>.' : '<b>Not showing on the TV</b> (more than 2 days old).') + '</p>';
     const covers = effCovers(now);
     let h = '<div class="panel ef-form" style="max-width:640px;margin:0 auto">' +
-      (S.role === "area" ? '<button class="btn" data-action="ef-back" style="margin-bottom:10px">← Back to the list</button>' : '') +
       '<h2 style="margin:0 0 4px">Efficiency</h2>' +
       '<p class="muted" style="margin:0 0 8px">' + esc(storeName(store)) + ' · today’s numbers count as <b>' + esc(covers) + '</b>. Leave a box blank to skip that person.</p>' + status;
     if (!all.length) h += '<p class="muted">No detailers yet. Add the first one below.</p>';
@@ -3421,7 +3424,7 @@ function viewEff(){
 function effSwitchPanel(){
   return efSafe(() => {
     if (S.role !== "area") return "";
-    let h = '<div class="panel"><h3 style="font-size:22px">Detailer efficiency</h3><p class="muted">Adds an Efficiency tab for the shop to type in each detailer’s week-to-date efficiency (Thursday = Mon–Wed; Monday = last week’s final). It scrolls in that store’s shop TV ticker with the dates it covers, and drops off if nobody updates it for 2 days (Sundays don’t count). Area managers see everyone A to Z on their Efficiency tab. Off means that store’s board looks exactly like today.</p>';
+    let h = '<div class="panel"><h3 style="font-size:22px">Detailer efficiency</h3><p class="muted">Adds an Efficiency tab for the shop to type in each detailer’s week-to-date efficiency (Thursday = Mon–Wed; Monday = last week’s final). It scrolls in that store’s shop TV ticker with the dates it covers, and drops off if nobody updates it for 2 days (Sundays don’t count). Area managers can fill out every store at once on their Efficiency tab (everyone A to Z). Off means that store’s board looks exactly like today.</p>';
     if (!EF.ok) return h + '<div class="warn-box">The efficiency switches aren’t reachable right now. Efficiency stays off until they are.</div></div>';
     const dis = EF.saving ? " disabled" : "";
     return h + '<div class="set-list">' + stores().map(s => {
@@ -3439,9 +3442,35 @@ async function effSaveRow(store, row){
   EF.rows[store] = row;
 }
 document.addEventListener("click", async e => {
-  const t = e.target.closest('[data-action="ef-flag"],[data-action="ef-save"],[data-action="ef-add"],[data-action="ef-enter"],[data-action="ef-back"]'); if (!t || EF.saving) return;
+  const t = e.target.closest('[data-action="ef-flag"],[data-action="ef-save"],[data-action="ef-add"],[data-action="ef-save-all"]'); if (!t || EF.saving) return;
   const a = t.dataset.action;
-  if (a === "ef-enter" || a === "ef-back"){ S.effEnter = a === "ef-enter"; render(true); window.scrollTo(0, 0); return; }
+  if (a === "ef-save-all"){
+    if (S.role !== "area") return;
+    const by = {}; let bad = null;
+    document.querySelectorAll("#efAll [data-ef-name]").forEach(inp => {
+      const st = inp.dataset.efStore; if (!st || !effOn(st)) return;
+      const raw = String(inp.value || "").replace(/[%\s]/g, "").replace(",", ".");
+      if (!raw) return;
+      const p = Number(raw);
+      if (!/^\d{1,3}(\.\d+)?$/.test(raw) || !(p >= 0 && p <= 300)){ if (!bad) bad = inp.dataset.efName; return; }
+      (by[st] = by[st] || {})[inp.dataset.efName] = Math.round(p * 10) / 10;
+    });
+    if (bad){ toast("Check the number for " + bad + " (0 to 300). Nothing was saved.", true); return; }
+    const sts = Object.keys(by);
+    if (!sts.length){ toast("Type at least one number first.", true); return; }
+    EF.saving = true; t.disabled = true;
+    const ok = [], fail = [];
+    try{
+      for (const st of sts){
+        try{ await effSaveRow(st, { at: Date.now(), vals: by[st], by: "area" }); ok.push(st); }
+        catch(err){ console.warn("Efficiency:", err); fail.push(st); }
+      }
+      const n = ok.reduce((c, st) => c + Object.keys(by[st]).length, 0);
+      if (!fail.length) toast("Efficiency saved for " + n + " detailer" + (n === 1 ? "" : "s") + (ok.length > 1 ? " at " + ok.length + " stores" : ""));
+      else toast("Couldn't save " + fail.map(storeName).join(", ") + ". " + (ok.length ? "The other stores saved. " : "") + "Check the Wi-Fi and press Save again.", true);
+    }finally{ EF.saving = false; if (!fail.length) render(true); else { const b2 = document.querySelector('[data-action="ef-save-all"]'); if (b2) b2.disabled = false; } }
+    return;
+  }
   if (a === "ef-flag"){
     if (S.role !== "area") return;
     const id = t.dataset.id, next = EF.flags[id] !== true;
@@ -3489,8 +3518,6 @@ document.addEventListener("click", async e => {
     finally{ EF.saving = false; render(true); }
   }
 });
-// Opening the Efficiency tab always starts on the list for area managers.
-document.addEventListener("click", e => { if (e.target.closest('[data-action="tab"][data-tab="eff"]')) S.effEnter = false; }, true);
 document.addEventListener("change", async e => {
   const t = e.target.closest('[data-action="ef-mode"]'); if (!t || S.role !== "area" || EF.saving) return;
   const id = t.dataset.id, m = t.value;
