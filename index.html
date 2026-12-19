@@ -332,7 +332,7 @@ main[data-view="view"]{ max-width:1800px; }
 .tvt .tk{ font-size:24px; margin-right:70px; color:var(--shop-ink); }
 .tvt .tk em{ font-size:20px; }
 body.tv .tvt .tk{ font-size:30px; } body.tv .tvt .tk em{ font-size:24px; }
-.tvt .tk.ef span, .tvt .tk.ef b.ef-top{ margin:0; } .tvt .tk.ef .ef-top{ color:var(--shop-ok); font-weight:800; }
+.tvt .tk.ef span{ margin:0; } .tvt .tk.ef b.ef-lbl{ color:var(--shop-ok); } .tvt .tk.ef .ef-name{ color:var(--shop-ink); font-weight:700; }
 @media (prefers-reduced-motion: reduce){ .tvt{ overflow-x:auto; } }
 .tm-kpis{ display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px; margin-bottom:10px; }
 .tm-k{ background:var(--shop-card); border:1px solid var(--shop-line); border-radius:10px; padding:10px 12px; display:grid; gap:2px; align-content:start; }
@@ -3347,15 +3347,15 @@ function effTickItem(store, now){
     if (S.role === "sales" || S.role === "finance") return null;   // detailer pay numbers stay with Teph Seal (shop TV, area managers, corporate)
     const r = EF.rows[store]; if (!r || !effFresh(r.at, now)) return null;
     const list = effList(store); if (!list.length) return null;
-    const mode = effMode(store), lbl = '<b>EFFICIENCY</b> <em>' + esc(effCovers(r.at)) + '</em> &nbsp;';
+    const mode = effMode(store), lbl = '<b class="ef-lbl">EFFICIENCY</b> <em>' + (new Date(r.at).getDay() === 1 ? "last week" : "week to date") + '</em> &nbsp;';   // short label on the TV
+    const a = list.reduce((s, x) => s + x.p, 0) / list.length;
+    const avgTxt = '<span class="ef-name">Store average ' + esc(effPct(a)) + '</span>';
     let body, len;
-    if (mode === "avg"){
-      const a = list.reduce((s, x) => s + x.p, 0) / list.length;
-      body = 'Store average <b class="ef-top">' + esc(effPct(a)) + '</b>'; len = 60;
-    } else {
+    if (mode === "avg"){ body = avgTxt; len = 60; }
+    else {
       const show = mode === "top3" ? list.slice(0, 3) : list;
-      body = show.map((x, i) => (list.length > 1 && i < 3 ? '<span class="ef-top">' : '<span>') + esc(x.n) + ' ' + esc(effPct(x.p)) + '</span>').join(' &nbsp;·&nbsp; ');
-      len = 40 + show.reduce((s, x) => s + x.n.length + 10, 0);
+      body = show.map(x => '<span class="ef-name">' + esc(x.n) + ' ' + esc(effPct(x.p)) + '</span>').join(' &nbsp;·&nbsp; ') + ' &nbsp;·&nbsp; ' + avgTxt;
+      len = 70 + show.reduce((s, x) => s + x.n.length + 10, 0);
     }
     return { html: '<span class="tk ef">' + lbl + body + '</span>', len };
   }, null);
