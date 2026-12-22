@@ -511,6 +511,10 @@ body.tv .tvt .tk{ font-size:30px; } body.tv .tvt .tk em{ font-size:24px; }
 .fd-line.need{ color:var(--shop-bad,#ff5a4f); } .card.fd-addon .fd-line.need{ color:#FFE08A !important; }
 .fd-banner{ background:#0E7C86; color:#fff; border-radius:10px; padding:10px 12px; font-weight:600; margin-bottom:10px; }
 .fd-warn{ border:2px solid var(--bad); background:color-mix(in srgb,var(--bad) 8%,var(--surface)); border-radius:10px; padding:10px 12px; }
+.fo-ban{ display:flex; align-items:center; gap:12px; width:100%; text-align:left; background:#0E7C86; color:#fff; border:0; border-left:10px solid #FFC83D; border-radius:10px; padding:10px 16px; margin:0 0 10px; font:inherit; font-weight:700; font-size:clamp(17px,1.5vw,28px); line-height:1.2; }
+button.fo-ban{ cursor:pointer; } .fo-ban .fo-n{ background:#FFC83D; color:#1a1300; border-radius:8px; padding:2px 12px; font-weight:800; } .fo-ban .fo-go{ margin-left:auto; white-space:nowrap; font-weight:600; font-size:.8em; }
+.fo-plus{ background:#0E7C86; color:#fff; border-radius:8px; padding:2px 10px; font-weight:700; font-size:clamp(14px,1.1vw,22px); white-space:nowrap; margin:0 14px 0 auto; } .job-row.fo-row .bar{ background:#0E7C86 !important; }
+.fo-modal{ z-index:55; } .fo-files{ margin:6px 0 0; padding-left:20px; }
 .fd-list{ display:grid; gap:8px; margin-bottom:8px; }
 .fd-doc{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:var(--surface); }
 .fd-over{ display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; margin:8px 0; padding:10px; border:1px dashed var(--line); border-radius:10px; } .fd-over .field{ flex:1; min-width:180px; }
@@ -2830,11 +2834,12 @@ function viewQueue(){
   };
   const labels = { all:"Everything open", active:"In the shop", ready:"Ready for delivery", today:"Delivered today" };
   let fkeys = ["all","active","ready","today"];
-  if (finSplit){ labels.all = "With Teph Seal"; labels.today = "Delivered"; fkeys = ["all","today"]; if (S.filter !== "today") S.filter = "all"; }
+  if (finSplit){ labels.all = "With Teph Seal"; labels.today = "Delivered"; fkeys = ["all","today"]; if (foOk()){ fkeys = ["all","offsite","today"]; labels.offsite = "Vehicle not here"; groups.offsite = foRows(); } if (!fkeys.includes(S.filter)) S.filter = "all"; }
+  const offsite = finSplit && S.filter === "offsite";
   let list = groups[S.filter] || groups.all;
   list = S.filter === "today" ? list.slice().sort((a,b)=>b.deliveredAt-a.deliveredAt) : sortJobs(list);
   const title = S.store === "*" ? "All stores" : storeName(S.store);
-  const rows = list.map(j => {
+  let rows = offsite ? foListHTML() : list.map(j => {
     const u = urgency(j, now);
     let act = "";
     if (finSplit && fdPassKind() === "finance") act += '<button class="btn' + ((j.finPending || 0) > 0 ? "" : " primary") + '" data-action="open" data-id="' + esc(j.id) + '" data-focus="fd">' + ((j.finPending || 0) > 0 ? "PDF: needs signature" : fdDocsFor(j.id).length ? "PDF ✓ signed" : "Upload PDF") + '</button>';
@@ -2854,9 +2859,10 @@ function viewQueue(){
       (finSplit && fdInvFor(j.id).length ? '<span class="flag fd-ok">Invoice ✓</span>' : "") + '</div></button>' +
       '<div class="job-act">' + act + '</div></div>';
   }).join("");
-  return '<div class="row"><h2>' + esc(title) + '</h2><span class="spacer"></span>' + (p.add && S.canWrite ? '<button class="btn primary" data-action="tab" data-tab="add">+ Add sold unit</button>' : "") + '</div>' +
+  if (!finSplit && (S.filter === "ready" || S.filter === "all")) rows = foQueueRows() + rows;
+  return '<div class="row"><h2>' + esc(title) + '</h2><span class="spacer"></span>' + (finSplit && foOk() && fdPassKind() === "finance" ? '<button class="btn" data-action="fo-new">+ Paperwork, vehicle not here</button>' : "") + (p.add && S.canWrite ? '<button class="btn primary" data-action="tab" data-tab="add">+ Add sold unit</button>' : "") + '</div>' +
     '<div class="filters" role="group" aria-label="Filter">' + fkeys.map(k => '<button class="filter" data-action="filter" data-f="' + k + '" aria-pressed="' + (S.filter === k) + '">' + labels[k] + ' (' + groups[k].length + ')</button>').join("") + '</div>' +
-    (rows ? '<div class="list">' + rows + '</div>' : '<div class="empty panel"><h3>Nothing here</h3><p>' + (S.filter === "today" ? (finSplit ? "No units delivered in the last 48 hours." : "No units delivered yet today.") : "No units in this list right now.") + '</p></div>');
+    (rows ? '<div class="list">' + rows + '</div>' : '<div class="empty panel"><h3>Nothing here</h3><p>' + (offsite ? "Use “+ Paperwork, vehicle not here” for a dealer trade or an ordered vehicle." : S.filter === "today" ? (finSplit ? "No units delivered in the last 48 hours." : "No units delivered yet today.") : "No units in this list right now.") + '</p></div>');
 }
 function nextStep(j){
   const p = perms(S.role);
@@ -3166,7 +3172,7 @@ function viewBoard(){
       (j.notes ? '<div class="vcolor" style="margin-top:8px;font-size:16px">Note: ' + esc(j.notes) + '</div>' : "") +
       '</button>';
   };
-  const inner = tvTickHTML(S.store, now) + '<div class="board-head">' + (S.tv ? '<div class="board-logo">' + logoHTML(true) + '</div>' : "") +
+  const inner = tvTickHTML(S.store, now) + foBanner() + '<div class="board-head">' + (S.tv ? '<div class="board-logo">' + logoHTML(true) + '</div>' : "") +
     '<h2>' + esc(title) + '</h2><span class="clock">' + esc(new Date().toLocaleTimeString([], {hour:"numeric", minute:"2-digit"})) + '</span>' +
     (over ? '<span class="flag rush" style="font-size:18px;padding:4px 12px">' + over + ' overdue</span>' : "") +
     (S.online === false ? '<span class="flag rush" style="font-size:18px;padding:4px 12px">Offline, reconnecting…</span>' : "") +
@@ -3176,8 +3182,9 @@ function viewBoard(){
     '<button class="btn" data-action="tv">' + (S.tv ? "Exit TV mode" : "TV mode") + '</button></div>' +
     '<div class="board-cols">' + cols.map(([k, l]) => {
       const list = sortJobs(all.filter(j => j.status === k)).concat(k === "ready" ? fdAddons(S.store) : []);   // finance add-ons: back in Ready, no timer
-      return '<div><div class="col-head"><h3>' + l + '</h3><span class="count">' + list.length + '</span></div><div class="col">' +
-        (list.length ? list.map(card).join("") : '<div class="col-empty">' + (k === "queued" ? "No sold units waiting." : "None right now.") + '</div>') + '</div></div>';
+      const off = k === "ready" ? foCards() : [];   // vehicle not here: paperwork only, never counted
+      return '<div><div class="col-head"><h3>' + l + '</h3>' + (off.length ? '<span class="fo-plus">+' + off.length + ' not here</span>' : "") + '<span class="count">' + list.length + '</span></div><div class="col">' +
+        (list.length || off.length ? off.map(foCard).join("") + list.map(card).join("") : '<div class="col-empty">' + (k === "queued" ? "No sold units waiting." : "None right now.") + '</div>') + '</div></div>';
     }).join("") + '</div>';
   const strip = usedStrip(S.store);   // used cars add-on: empty string when off, so the board is unchanged
   return (strip ? '<section class="board has-used"><div class="board-main">' + inner + '</div>' + strip + '</section>' : '<section class="board">' + inner + '</section>') +
@@ -3912,7 +3919,7 @@ const FD = { flags: {}, inum: {}, flagOk: false, setupOk: true, docs: [], inv: [
 const fdSleep = ms => new Promise(r => setTimeout(r, ms));
 const fdUuid = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16); });
 // Errors that won't fix themselves by trying again.
-const FD_FINAL = /need_pass|too_old|two_max|not_pdf|bad_file|not_allowed|need_sig|no_car|dup_code|bad_code|bad_part|missing_part|too_many_tries|fd_pdf_ok|inv_img_ok|fd_sig_ok/;
+const FD_FINAL = /need_info|need_pass|too_old|two_max|not_pdf|bad_file|not_allowed|need_sig|no_car|dup_code|bad_code|bad_part|missing_part|too_many_tries|fd_pdf_ok|inv_img_ok|fd_sig_ok/;
 // Call the server, retrying up to 3 times on a bad connection. Returns data or throws.
 async function fdCall(fn, args, tries){
   let last = null;
@@ -3945,7 +3952,7 @@ function fdMerge(a, b){ const seen = {}; return a.concat(b).filter(x => seen[x.i
 function fdDocsFor(id){ return fdMerge(FD.docs.filter(d => d.job_id === id), (FD.jobDocs[id] || {}).docs || []); }
 function fdInvFor(id){ return fdMerge(FD.inv.filter(d => d.job_id === id), (FD.jobDocs[id] || {}).inv || []); }
 function fdFindDoc(id){
-  return FD.docs.find(d => d.id === id) || Object.values(FD.jobDocs).map(x => x.docs || []).flat().find(d => d.id === id) ||
+  return FD.docs.find(d => d.id === id) || FO.list.find(d => d.id === id) || Object.values(FD.jobDocs).map(x => x.docs || []).flat().find(d => d.id === id) ||
     FD.s.rows.map(r => (r.docs || []).map(d => Object.assign({ job_id: r.job_id, store: r.store }, d))).flat().find(d => d.id === id) || null;
 }
 // One car's paperwork (used for cars older than the 2-day list, and right after a change).
@@ -3953,7 +3960,7 @@ async function fdLoadJob(id, store){
   const tok = fdTok(store); if (!tok || !db) return;
   try{ const data = await fdCall("ts_fd_job", { tok, job: id }, 2); FD.jobDocs[id] = { docs: (data && data.docs) || [], inv: (data && data.inv) || [], at: Date.now() }; }catch(e){}
 }
-async function fdRefresh(id, store){ await Promise.all([fdLoad(), id ? fdLoadJob(id, store) : null]); fdRedraw(true); }
+async function fdRefresh(id, store){ await Promise.all([fdLoad(), foLoad(), id ? fdLoadJob(id, store) : null]); fdRedraw(true); }
 function fdCanUpload(){ return S.canWrite && (S.role === "area" || (S.role === "finance" && fdPassKind() === "finance")); }
 function fdCanSign(){ return S.canWrite && S.role !== "corp"; }
 const fdMe = () => String(S.me || (S.role === "area" ? "Area manager" : S.role === "shop" ? "Detail shop" : ROLES[S.role] ? ROLES[S.role].label : "")).slice(0, 60);
@@ -4016,8 +4023,9 @@ async function fdLoadCatch(){
   }catch(e){}
 }
 function fdRedraw(force){
-  const sig = JSON.stringify(FD.flags) + JSON.stringify(FD.inum) + FD.flagOk + FD.setupOk + "|" + FD.docs.map(d => d.id + d.status).join() + "|" + FD.inv.map(d => d.id).join() + "|" + FD.catchList.length + "|" + FD.busy + "|" + !!FD.pass;
+  const sig = JSON.stringify(FD.flags) + JSON.stringify(FD.inum) + FD.flagOk + FD.setupOk + "|" + FD.docs.map(d => d.id + d.status).join() + "|" + FD.inv.map(d => d.id).join() + "|" + FD.catchList.length + "|" + FD.busy + "|" + !!FD.pass + "|" + foSig();
   if (!force && sig === FD.sig) return; FD.sig = sig;
+  foDraw();
   fdSafe(() => {
     if (S.sheet){ const el = document.getElementById("fdSec-" + S.sheet.id), j = S.jobs.find(x => x.id === S.sheet.id); if (el && j) el.outerHTML = fdSlot(j); }
     if (S.view === "stores" && seesAll()){ const el = document.getElementById("fdCatch"); if (el) el.outerHTML = fdCatchPanel(); }
@@ -4029,7 +4037,7 @@ async function fdTick(){
   try{
     const was = JSON.stringify(FD.flags) + JSON.stringify(FD.inum);
     await fdLoadFlags();
-    if (fdOn(seesAll() ? "*" : S.store)){ await fdLoad(); if (S.view === "stores") await fdLoadCatch(); }
+    if (fdOn(seesAll() ? "*" : S.store)){ await fdLoad(); await foLoad(); if (S.view === "stores") await fdLoadCatch(); }
     const flagsChanged = JSON.stringify(FD.flags) + JSON.stringify(FD.inum) !== was;
     if (flagsChanged && (S.role === "area" || S.role === "corp" || S.role === "finance") && !typingNow()) render(true);   // shows/hides the Paperwork tab
     else fdRedraw(flagsChanged);
@@ -4223,7 +4231,7 @@ document.addEventListener("submit", async e => {
   try{
     const st = await fdGetPass(v, "finance");
     if (!st || st !== S.store){ if (st) fdSetPass(null); err.innerHTML = '<div class="err-msg" role="alert">That code didn’t match. Check with your area manager.</div>'; if (inp){ inp.value = ""; inp.focus(); } return; }
-    FD.loaded = false; await fdLoad(); render(true);
+    FD.loaded = false; await fdLoad(); await foLoad(); render(true);
   }catch(ex){ err.innerHTML = '<div class="err-msg" role="alert">' + esc(codeMsg(ex)) + '</div>'; }
 }, true);
 
@@ -4678,10 +4686,177 @@ async function fdUpload(j, f){
 }
 
 
+/* ---- "Vehicle not here": finance sends a PDF for a dealer trade or ordered vehicle ----
+   Paperwork only. It is never saved as a car (jobs), so it can't count as a delivery or touch View store, the ticker,
+   averages, late emails or any other number. It shows as a card in Ready for delivery with no timer until it's signed,
+   then it leaves the board. Only the PDF is kept (90 days) for Paperwork search.
+   Only at stores with finance paperwork ON, only finance can send.
+   If the SQL hasn't been run (or can't be reached), nothing shows and everything else works as before. */
+const FO = { ok: false, list: [], cards: [], at: "", open: null, form: null, busy: false, msg: "", del: null };
+const FO_MAX = 5;
+const foKey = () => seesAll() ? "*" : S.store;
+function foOk(){ return fdSafe(() => FO.ok && FO.at === foKey() && fdOn(S.store), false); }
+const foMine = l => foOk() ? l.filter(d => (S.store === "*" || d.store === S.store) && fdOn(d.store) && corpOk(d.store)) : [];
+const foRows = () => foMine(FO.list);
+const foCards = () => fdSafe(() => foMine(FO.cards), []);
+const foKind = d => { const k = d && d.off && d.off.kind; return k === "trade" ? "Dealer trade" : k === "ordered" ? "Ordered vehicle" : "Vehicle not here"; };
+const foProdList = d => (d && d.off && d.off.products) || [];
+const foProds = d => foProdList(d).join(", ");
+const foSig = () => fdSafe(() => FO.ok + FO.at + FO.list.map(d => d.id + d.status).join() + "/" + FO.cards.map(c => c.job_id + c.n).join() + FO.busy, "");
+async function foLoad(){
+  if (!db || !S.secure) return;
+  const st = foKey();
+  if (!st || !fdOn(st)){ FO.ok = false; FO.list = []; FO.cards = []; FO.at = st || ""; return; }
+  const tok = fdTok(st);
+  try{
+    // A device with a paperwork pass gets the list. A TV without one only gets the cards (no customer, no files).
+    const { data, error } = tok ? await db.rpc("ts_fd_off_list", { tok, st }) : await db.rpc("ts_fd_off_cards", { st });
+    if (foKey() !== st) return;   // switched stores while loading
+    if (error){ if (/ts_fd_off|schema cache|does not exist/i.test(error.message || "")) FO.ok = false; return; }
+    if (tok){
+      const g = {};
+      FO.list = data || [];
+      FO.list.slice().reverse().forEach(d => { if (d.status !== "needs") return; const c = g[d.job_id] || (g[d.job_id] = { job_id: d.job_id, store: d.store, vehicle: d.vehicle, stock: d.stock, salesperson: d.salesperson, off: d.off, n: 0 }); c.n++; });
+      FO.cards = Object.values(g);
+    } else { FO.list = []; FO.cards = data || []; }
+    FO.ok = true; FO.at = st;
+  }catch(e){ console.warn("Vehicle-not-here paperwork didn't load (board unaffected):", e); }
+}
+function foBanner(){
+  return fdSafe(() => {
+    const n = foCards().reduce((a, c) => a + c.n, 0); if (!n) return "";
+    const t = '<span class="fo-n">' + n + '</span><span>' + (n > 1 ? "Forms need" : "Form needs") + ' a signature · vehicle not here</span>';
+    return S.tv ? '<div class="fo-ban" role="status">' + t + '<span class="fo-go">Sign on a phone</span></div>'
+      : '<button class="fo-ban" data-action="fo-list">' + t + '<span class="fo-go">' + (fdCanSign() ? "Open and sign" : "View") + ' ›</span></button>';
+  });
+}
+// The card in Ready for delivery. No due time, no turn time.
+function foCard(c){
+  return fdSafe(() => '<button class="card u-ready fd-addon" data-action="fo-list"><div class="card-top"><span class="stock">' + (c.stock ? "#" + esc(c.stock) : "NOT HERE") + '</span>' +
+    (S.store === "*" ? '<span class="store-tag">' + esc(storeName(c.store)) + '</span>' : "") + '</div><div class="veh">' + esc(c.vehicle) + '</div>' +
+    '<div class="fd-line">' + (foKind(c) === "Vehicle not here" ? "PAPERWORK ONLY" : esc(foKind(c).toUpperCase())) + ' · vehicle not here</div><div class="fd-line need">NEEDS SIGNATURE' + (c.n > 1 ? " (" + c.n + ")" : "") + '</div>' +
+    (c.salesperson ? '<dl class="card-stats"><div><dt>Salesperson</dt><dd>' + esc(c.salesperson) + '</dd></div></dl>' : "") +
+    '<div class="prods">' + foProdList(c).map(p => '<span class="prod">' + esc(p) + '</span>').join("") + '</div></button>');
+}
+function foQueueRows(){
+  return foCards().map(c => '<div class="job-row u-ready fd-addon fo-row"><div class="bar"></div><button class="job-main" data-action="fo-list"><div class="job-title">' + esc(c.vehicle) + '</div><div class="job-meta">' +
+    (c.stock ? '<span>#<b>' + esc(c.stock) + '</b></span>' : "") + (c.salesperson ? '<span>' + esc(c.salesperson) + '</span>' : "") + (S.store === "*" ? '<span>' + esc(storeName(c.store)) + '</span>' : "") +
+    '<span>Vehicle not here · no timer</span><span class="flag fd-add">' + esc(foKind(c)) + '</span><span class="flag fd-need">Needs signature' + (c.n > 1 ? " (" + c.n + ")" : "") + '</span></div></button>' +
+    '<div class="job-act"><button class="btn primary" data-action="fo-list">' + (fdCanSign() ? "Sign" : "View") + '</button></div></div>').join("");
+}
+function foListHTML(){
+  const fin = S.role === "finance";
+  return foRows().map(d => {
+    const st = d.status === "needs" ? '<span class="flag fd-need">Needs signature</span>' : '<span class="flag fd-ok">Signed ✓</span> <span class="muted">' + esc(d.signer || "") + ', ' + esc(fdStampTime(d.signed_at)) + '</span>';
+    const sub = [d.stock ? "#" + d.stock : "", d.customer, d.salesperson ? "Sales: " + d.salesperson : "", S.store === "*" ? storeName(d.store) : ""].filter(Boolean).join(" · ");
+    return '<div class="fd-doc"><div style="flex:1;min-width:200px"><div><span class="flag fd-add">' + esc(foKind(d)) + '</span> <b>' + esc(d.vehicle) + '</b></div>' +
+      (sub ? '<div class="muted" style="font-size:14px">' + esc(sub) + '</div>' : "") +
+      '<div style="font-size:14px">Products: ' + esc(foProds(d)) + '</div><div class="muted" style="font-size:14px">📄 ' + esc(d.name) + ' · sent ' + esc(fdStampTime(d.created_at)) + (d.uploaded_by ? ' by ' + esc(d.uploaded_by) : "") + '</div><div style="margin-top:4px">' + st + '</div></div>' +
+      (d.status === "needs" && fdCanSign() && !fin ? '<button class="btn primary" data-action="fd-sign" data-id="' + esc(d.id) + '">Sign</button>' : "") +
+      '<button class="btn" data-action="fd-view" data-id="' + esc(d.id) + '">' + (d.status === "needs" ? "View" : "View / download") + '</button>' +
+      (S.canWrite && (S.role === "area" || (fin && d.status === "needs")) ? '<button class="btn danger" data-action="fo-del" data-id="' + esc(d.id) + '">' + (FO.del === d.id ? "Tap again" : "Delete") + '</button>' : "") + '</div>';
+  }).join("");
+}
+function foRoot(){
+  let r = document.getElementById("foRoot");
+  if (!r){ r = document.createElement("div"); r.id = "foRoot"; document.body.appendChild(r); }
+  return r;
+}
+const foHead = t => '<div class="backdrop fo-modal"><div class="sheet" role="dialog" aria-modal="true" aria-label="' + t + '" style="max-width:760px"><div class="sheet-head"><div style="flex:1;min-width:0"><div class="muted">Finance paperwork</div><h2>' + t + '</h2></div><button class="x" data-action="fo-close" aria-label="Close">×</button></div>';
+// The list pop-up (shop / sales / area). The form is drawn once and never redrawn, so typing is never lost.
+function foDraw(){
+  fdSafe(() => {
+    if (FO.open === "form"){ foFormState(); return; }
+    if (!FO.open){ const r = document.getElementById("foRoot"); if (r) r.innerHTML = ""; return; }
+    const r = foRoot(), a = document.activeElement; if (a && a.id === "fdCode" && r.contains(a) && a.value && !fdTok(S.store)) return;
+    let h = foHead("Vehicle not here") + '<div class="sec"><p class="muted" style="margin:0 0 10px">Dealer trades and ordered vehicles. Sign the form now; the vehicle is added to the board when it arrives.</p>';
+    if (!fdTok(S.store) && S.tv) h += '<p><b>Sign this on a phone or tablet</b>, not the TV.</p>';
+    else if (!fdTok(S.store)) h += '<p>Enter your store code once to open and sign paperwork on this device.</p><div class="row" style="flex-wrap:nowrap;gap:8px"><input class="input" id="fdCode" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="Store code" autocomplete="off" style="max-width:180px"><button class="btn primary" data-action="fd-pass">Open paperwork</button></div>';
+    else h += '<div class="fd-list">' + (foListHTML() || '<p class="muted">Nothing to sign.</p>') + '</div>';
+    r.innerHTML = h + '</div></div></div>';
+  });
+}
+function foFormOpen(){
+  FO.open = "form"; FO.form = { grp: fdUuid(), files: [] }; FO.msg = "";
+  const inp = (id, l, ph, max, req) => '<label class="field"><span>' + l + (req ? ' <em>*</em>' : ' <span class="muted" style="font-weight:400">(optional)</span>') + '</span><input class="input" id="' + id + '" maxlength="' + max + '" placeholder="' + ph + '" autocomplete="off"></label>';
+  foRoot().innerHTML = foHead("Paperwork, vehicle not here") + '<div class="sec form"><p class="muted" style="margin:0">For a dealer trade or an ordered vehicle that isn’t at the store yet. The shop signs it and the signed copy comes back to you here.</p>' +
+    '<div class="field"><span>Vehicle <em>*</em></span><div class="grid3"><input class="input" id="foYear" inputmode="numeric" maxlength="4" placeholder="Year" aria-label="Year" autocomplete="off"><input class="input" id="foMake" list="foMakes" maxlength="40" placeholder="Make" aria-label="Make" autocomplete="off"><input class="input" id="foModel" maxlength="60" placeholder="Model" aria-label="Model" autocomplete="off"></div><datalist id="foMakes">' + MAKES.map(m => '<option value="' + m + '">').join("") + '</datalist></div>' +
+    '<div class="field"><span>Products sold <em>*</em></span><div class="chips">' + products().map(p => '<label class="chip-opt"><input type="checkbox" name="foProd" value="' + esc(p) + '"><span>' + esc(p) + '</span></label>').join("") + '</div></div>' +
+    '<div class="field"><span>Type <span class="muted" style="font-weight:400">(optional)</span></span><div class="chips">' + [["trade", "Dealer trade"], ["ordered", "Ordered vehicle"]].map(k => '<label class="chip-opt"><input type="radio" name="foKind" value="' + k[0] + '"><span>' + k[1] + '</span></label>').join("") + '</div></div>' +
+    inp("foCust", "Customer", "Name", 120) + inp("foStock", "Stock # or VIN", "If you have it", 40) + inp("foSales", "Salesperson", "Name", 80) +
+    '<label class="field"><span>PDF to sign <em>*</em> <span class="muted" style="font-weight:400">(up to ' + FO_MAX + ', 4 MB each)</span></span><input class="input" id="foFile" type="file" accept="application/pdf,.pdf" multiple></label>' +
+    '<div id="foErr" role="alert"></div><button class="btn primary big" id="foSend" data-action="fo-send">Send to Teph Seal</button></div></div></div>';
+}
+function foFormState(){ const b = document.getElementById("foSend"); if (b){ b.disabled = FO.busy; b.textContent = FO.busy ? (FO.msg || "Sending…") : "Send to Teph Seal"; } }
+function foErr(t){ const e = document.getElementById("foErr"); if (e){ e.innerHTML = t ? '<div class="warn-box">' + esc(t) + '</div>' : ""; if (t) e.scrollIntoView({ block: "center" }); } }
+async function foSendOne(x, tok, st, info, label){
+  const f = x.file;
+  if (f.size > 4 * 1024 * 1024) throw { foMsg: f.name + " is too big (4 MB max)." };
+  const buf = new Uint8Array(await f.arrayBuffer());
+  if (String.fromCharCode.apply(null, buf.subarray(0, 5)) !== "%PDF-") throw { foMsg: f.name + " isn’t a real PDF. Save or print it as a PDF and try again." };
+  const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", buf))).map(b => b.toString(16).padStart(2, "0")).join("");
+  let b64 = ""; for (let i = 0; i < buf.length; i += 0x8000) b64 += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  b64 = btoa(b64);
+  const SZ = 500000, parts = Math.ceil(b64.length / SZ), grp = FO.form.grp;
+  for (let i = 0; i < parts; i++){
+    FO.msg = "Uploading " + label + "… " + Math.round(i / parts * 100) + "%"; foFormState();
+    await fdCall("ts_fd_off_part", { tok, st, grp, upid: x.upid, seq: i, part: b64.slice(i * SZ, (i + 1) * SZ) }, 4);
+  }
+  await fdCall("ts_fd_off_done", { tok, st, grp, upid: x.upid, nm: f.name.replace(/\.pdf$/i, ""), who: fdMe(), parts, sha, info }, 4);
+}
+async function foSend(){
+  if (FO.busy || !FO.form || S.role !== "finance") return;
+  const v = id => String((document.getElementById(id) || {}).value || "").trim(), st = S.store, tok = fdTok(st);
+  const info = { year: v("foYear"), make: v("foMake"), model: v("foModel"), customer: v("foCust"), stock: v("foStock").toUpperCase(), salesperson: v("foSales"),
+    kind: (document.querySelector('input[name="foKind"]:checked') || {}).value || "", products: [...document.querySelectorAll('input[name="foProd"]:checked')].map(x => x.value) };
+  const files = [...((document.getElementById("foFile") || {}).files || [])];
+  if (!/^\d{4}$/.test(info.year) || !info.make || !info.model) return foErr("Fill in the year, make and model.");
+  if (!info.products.length) return foErr("Pick at least one product.");
+  if (!files.length) return foErr("Choose the PDF that needs a signature.");
+  if (files.length > FO_MAX) return foErr("Send up to " + FO_MAX + " PDFs at a time.");
+  if (!(window.crypto && crypto.subtle)) return foErr("This browser can’t upload securely. Use Chrome, Edge or Safari.");
+  if (!tok) return foErr(fdErr({ message: "need_pass" }));
+  foErr(""); FO.busy = true; foFormState();
+  // A file keeps its id until it's confirmed, so trying again never makes a duplicate.
+  const old = FO.form.files, key = f => f.name + "|" + f.size + "|" + f.lastModified;
+  FO.form.files = files.map(f => Object.assign(old.find(o => o.key === key(f)) || { key: key(f), upid: fdUuid() }, { file: f }));
+  let ok = false;
+  try{
+    for (let i = 0; i < FO.form.files.length; i++){
+      const x = FO.form.files[i]; if (x.done) continue;
+      await foSendOne(x, tok, st, info, files.length > 1 ? (i + 1) + " of " + files.length : ""); x.done = true;
+    }
+    ok = true;
+  }catch(ex){
+    const m = (ex && ex.message) || "", sent = FO.form.files.filter(x => x.done).length;
+    foErr((ex && ex.foMsg ? ex.foMsg : /need_info/.test(m) ? "Fill in the vehicle and products." : m && FD_FINAL.test(m) ? fdErr(ex) : "The PDF didn’t finish sending (connection). Your form is still here. Tap Send again.") + (sent ? " " + sent + " of " + files.length + " already sent." : ""));
+  }
+  FO.busy = false; FO.msg = ""; foFormState();
+  if (ok){ FO.open = null; FO.form = null; foDraw(); S.filter = "offsite"; toast("Sent ✓ The shop will see it needs a signature."); }
+  await foLoad(); if (S.view === "queue") renderMain();
+}
+document.addEventListener("click", async e => {
+  const t = e.target.closest('[data-action^="fo-"]'); if (!t) return;
+  const a = t.dataset.action;
+  try{
+    if (a === "fo-close"){ if (FO.busy) return; FO.open = null; FO.form = null; foDraw(); return; }
+    if (a === "fo-new"){ if (S.role === "finance" && foOk()) foFormOpen(); return; }
+    if (a === "fo-list"){ FO.open = "list"; foDraw(); return; }
+    if (a === "fo-send"){ await foSend(); return; }
+    if (a === "fo-del"){
+      const d = FO.list.find(x => x.id === t.dataset.id); if (!d) return;
+      const redraw = () => { foDraw(); if (S.view === "queue") renderMain(); };
+      if (FO.del !== d.id){ FO.del = d.id; redraw(); setTimeout(() => { if (FO.del === d.id){ FO.del = null; redraw(); } }, 5000); return; }
+      FO.del = null; await fdCall("ts_fd_del", { tok: fdTok(d.store), did: d.id }); delete FD.jobDocs[d.job_id];
+      toast("PDF deleted"); await fdRefresh(null, d.store); return;
+    }
+  }catch(ex){ toast(fdErr(ex), true); }
+});
+
 /* ---- Paperwork search: area managers + corporate (their stores), finance (own store). 90 days, stores with finance paperwork ON ---- */
 function fdSearchStores(){ return stores().filter(s => FD.flags[s.id] === true && corpOk(s.id) && (S.role !== "finance" || s.id === S.store)); }
 function fdHasDocsTab(){ return fdSafe(() => ((S.role === "area" || S.role === "corp") && fdOn("*") || S.role === "finance" && fdOn(S.store) && fdPassKind() === "finance") && fdSearchStores().length > 0, false); }
-const FD_STATUS = { "": "Any status", needs: "Needs signature", signed: "Signed", override: "Overridden", paper: "Invoice: paper copy", noinv: "No invoice photo" };
+const FD_STATUS = { "": "Any status", needs: "Needs signature", signed: "Signed", override: "Overridden", paper: "Invoice: paper copy", noinv: "No invoice photo", offsite: "Vehicle not here" };
 function viewDocs(){
   return fdSafe(() => {
     const F = FD.s, st = fdSearchStores();
@@ -4705,14 +4880,14 @@ function viewDocs(){
 }
 function fdResultCard(r){
   const when = r.delivered_at ? "Delivered " + fmtTime(+r.delivered_at) + " · " + new Date(+r.delivered_at).toLocaleDateString() : "Added " + new Date(r.last_at).toLocaleDateString();
-  return '<div class="panel fd-res"><div class="fd-res-head"><b>#' + esc(r.stock || "") + '</b> · ' + esc(r.vehicle || "Vehicle") + (r.customer ? ' · ' + esc(r.customer) : "") +
+  return '<div class="panel fd-res"><div class="fd-res-head">' + (r.off ? '<span class="flag fd-add">' + esc(foKind(r)) + '</span> ' : "") + (r.off && !r.stock ? "" : '<b>#' + esc(r.stock || "") + '</b> · ') + esc(r.vehicle || "Vehicle") + (r.customer ? ' · ' + esc(r.customer) : "") +
     '<span class="spacer"></span><span class="muted">' + esc(storeName(r.store)) + '</span></div>' +
-    '<div class="muted" style="font-size:14px;margin:2px 0 8px">' + esc(when) + (r.salesperson ? ' · Sales: ' + esc(r.salesperson) : "") + (r.cleared ? ' · cleared from the board' : "") + '</div>' +
+    '<div class="muted" style="font-size:14px;margin:2px 0 8px">' + esc(when) + (r.salesperson ? ' · Sales: ' + esc(r.salesperson) : "") + (r.off ? "" : r.cleared ? ' · cleared from the board' : "") + '</div>' +
     (r.docs || []).map(d => '<div class="fd-doc"><div style="flex:1;min-width:0"><div style="font-weight:700">📄 ' + esc(d.name) + '</div><div class="muted" style="font-size:14px">' +
       (d.status === "needs" ? '<b style="color:var(--bad)">Not signed</b>' : d.status === "signed" ? '<b style="color:var(--ok)">Signed</b> by ' + esc(d.signer || "") + ' · ' + esc(new Date(d.signed_at).toLocaleString()) :
         '<b style="color:var(--warn)">Overridden</b> by ' + esc(d.override_by || "") + (d.override_reason ? ' (' + esc(d.override_reason) + ')' : "")) +
       ' · uploaded by ' + esc(d.uploaded_by || "finance") + '</div></div><button class="btn" data-action="fd-view" data-id="' + esc(d.id) + '">View / download</button></div>').join("") +
-    '<div class="fd-inv-line">' + ((r.inv || []).length ? (r.inv || []).map(i => '<button class="btn" data-action="fd-inv-open" data-id="' + esc(i.id) + '">🧾 ' + (i.invoice_no ? "Invoice #" + esc(i.invoice_no) : "Invoice photo") + '</button>').join("") :
+    '<div class="fd-inv-line">' + (r.off ? '<span class="muted">Products: ' + esc(foProds(r)) + '</span>' : (r.inv || []).length ? (r.inv || []).map(i => '<button class="btn" data-action="fd-inv-open" data-id="' + esc(i.id) + '">🧾 ' + (i.invoice_no ? "Invoice #" + esc(i.invoice_no) : "Invoice photo") + '</button>').join("") :
       r.paper ? '<span class="flag fd-paper">Invoice: paper copy</span>' : '<span class="muted">No invoice photo</span>') + '</div></div>';
 }
 async function fdSearch(more){
@@ -4769,7 +4944,7 @@ document.addEventListener("click", async e => {
         const st = await fdGetPass(v, "store");
         if (!st || st !== S.store){ if (st) fdSetPass(null); toast("That code didn’t match.", true); t.disabled = false; return; }
       }catch(ex){ toast(codeMsg(ex), true); t.disabled = false; return; }
-      FD.loaded = false; await fdLoad(); fdRedraw(true); toast("Paperwork unlocked on this device"); return;
+      FD.loaded = false; await fdLoad(); await foLoad(); fdRedraw(true); toast("Paperwork unlocked on this device"); return;
     }
     if (a === "fd-up"){
       const j = jobOf(); if (!j || !fdCanUpload() || FD.busy) return;
