@@ -22,6 +22,8 @@ drop function if exists
   public.ts_fd_up_part(text, uuid, text, int, text), public.ts_fd_up_done(text, uuid, text, text, text, int, text),
   public.ts_fd_job(text, text), public.ts_fd_search(text, text, text, int, text, int, int), public.ts_fd_usage(text),
   public.ts_fd_upload(text, text, text, text, text), public.ts_fd_sign(text, uuid, text, text, text), public.ts_fd_sign(text, uuid, text, text, text, jsonb),
+  public.ts_fd_off_part(text, text, uuid, uuid, int, text), public.ts_fd_off_done(text, text, uuid, uuid, text, text, int, text, jsonb),
+  public.ts_fd_off_list(text, text), public.ts_fd_off_cards(text),
   public.ts_fd_override(text, text, text, text), public.ts_fd_del(text, uuid),
   public.ts_inv_add(text, uuid, text, text, text, text), public.ts_inv_add(text, text, text, text, text), public.ts_inv_del(text, uuid),
   public.ts_fd_catch(text, timestamptz), public.ts_fcodes_get(text), public.ts_fcode_set(text, text, text),

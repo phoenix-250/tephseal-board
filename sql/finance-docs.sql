@@ -17,6 +17,8 @@
 --     (SHA-256) so a stored PDF is exactly the file finance picked.
 --   * Paperwork search (90 days, stores with finance paperwork ON): area
 --     managers, corporate (only its shown stores), finance (own store only).
+--   * "Vehicle not here": finance can send a PDF for a dealer trade or ordered
+--     vehicle with no car on the board. Never touches cars, timers or stats.
 --   * Turned on per store in Setup > Finance paperwork. Off = that store's
 --     board works exactly like today.
 --   * Does NOT change how cars, settings or any other switch work.
@@ -68,6 +70,7 @@ create table if not exists public.finance_docs (
   constraint fd_sig_ok check (sig is null or (length(sig) <= 300000 and sig ~ '^data:image/png;base64,[A-Za-z0-9+/=]+$'))
 );
 alter table public.finance_docs add column if not exists sig_place jsonb;   -- where the signer tapped (page + spot)
+alter table public.finance_docs add column if not exists off_info jsonb;    -- "vehicle not here" paperwork: {"kind":"trade|ordered|","products":[...]}
 create index if not exists finance_docs_job on public.finance_docs (job_id);
 create index if not exists finance_docs_store_at on public.finance_docs (store, created_at desc);
 alter table public.finance_docs enable row level security;
@@ -310,6 +313,77 @@ begin
   return upid;
 end $$;
 
+-- ---------- "Vehicle not here": paperwork for dealer trades / ordered vehicles ----------
+-- Not tied to a car on the board. Its job_id is 'off:<uuid>', which never matches a car,
+-- so signing, viewing, deleting and the 90-day cleanup work the same and no car is ever changed.
+create or replace function public.ts_fd_off_part(tok text, st text, grp uuid, upid uuid, seq int, part text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if ts_fd_role(tok, st) <> 'finance' then raise exception 'need_pass'; end if;
+  if seq is null or seq < 0 or seq > 20 or part is null or part !~ '^[A-Za-z0-9+/=]*$' then raise exception 'bad_part'; end if;
+  insert into fd_up_parts (upid, seq, job_id, part) values (upid, seq, 'off:' || grp::text, part)
+  on conflict on constraint fd_up_parts_pkey do update set part = excluded.part, created_at = now()
+    where fd_up_parts.job_id = excluded.job_id;
+end $$;
+
+-- Put it together, check the fingerprint, save. Safe to call twice.
+create or replace function public.ts_fd_off_done(tok text, st text, grp uuid, upid uuid, nm text, who text, parts int, sha text, info jsonb)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare b64 text; n int; raw bytea; jid text; veh text; prods jsonb; kd text;
+begin
+  if ts_fd_role(tok, st) <> 'finance' then raise exception 'need_pass'; end if;
+  jid := 'off:' || grp::text;
+  if jid is null or upid is null then raise exception 'need_info'; end if;
+  if exists (select 1 from finance_docs where id = upid and job_id = jid and store = st) then   -- already saved (a retry)
+    delete from fd_up_parts where fd_up_parts.upid = ts_fd_off_done.upid;
+    return upid;
+  end if;
+  if exists (select 1 from finance_docs where id = upid or (job_id = jid and store <> st)) then raise exception 'not_allowed'; end if;
+  if coalesce(trim(info->>'year'), '') !~ '^\d{4}$' or coalesce(trim(info->>'make'), '') = '' or coalesce(trim(info->>'model'), '') = ''
+     or jsonb_typeof(info->'products') is distinct from 'array' then raise exception 'need_info'; end if;
+  select jsonb_agg(left(trim(p), 60)) into prods from (select p from jsonb_array_elements_text(info->'products') p where trim(p) <> '' limit 20) x;
+  if prods is null then raise exception 'need_info'; end if;
+  kd := case when info->>'kind' in ('trade', 'ordered') then info->>'kind' else '' end;
+  veh := left(concat_ws(' ', trim(info->>'year'), trim(info->>'make'), trim(info->>'model')), 120);
+  select count(*), string_agg(part, '' order by seq) into n, b64 from fd_up_parts where fd_up_parts.upid = ts_fd_off_done.upid and job_id = jid;
+  if n is distinct from parts or coalesce(b64, '') = '' then raise exception 'missing_part'; end if;
+  begin raw := decode(b64, 'base64'); exception when others then raise exception 'bad_file'; end;
+  if encode(substring(raw from 1 for 5), 'escape') <> '%PDF-' then raise exception 'not_pdf'; end if;
+  if lower(coalesce(sha, '')) <> encode(sha256(raw), 'hex') then raise exception 'bad_file'; end if;
+  insert into finance_docs (id, job_id, store, name, pdf, uploaded_by, stock, vehicle, customer, salesperson, bytes, sha256, off_info)
+  values (upid, jid, st, left(coalesce(nullif(trim(nm), ''), 'Paperwork'), 80), 'data:application/pdf;base64,' || b64, left(coalesce(who, ''), 60),
+    left(coalesce(trim(info->>'stock'), ''), 40), veh, left(coalesce(trim(info->>'customer'), ''), 120), left(coalesce(trim(info->>'salesperson'), ''), 80),
+    length(raw), encode(sha256(raw), 'hex'), jsonb_build_object('kind', kd, 'products', prods));
+  delete from fd_up_parts where fd_up_parts.upid = ts_fd_off_done.upid;
+  return upid;
+end $$;
+
+-- The list: everything still unsigned, plus what was signed in the last 7 days. No files, so it's fast.
+create or replace function public.ts_fd_off_list(tok text, st text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare r text;
+begin
+  r := ts_fd_role(tok, st);
+  if st = '*' and r not in ('area', 'corp') then raise exception 'need_pass'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', id, 'job_id', job_id, 'store', store, 'name', name, 'uploaded_by', uploaded_by,
+      'created_at', created_at, 'status', status, 'signer', signer, 'signed_at', signed_at, 'stock', stock, 'vehicle', vehicle,
+      'customer', customer, 'salesperson', salesperson, 'off', off_info) order by created_at desc)
+    from finance_docs d where d.off_info is not null and (d.status = 'needs' or d.signed_at > now() - interval '7 days')
+      and ts_fd_on(d.store)
+      and (d.store = st or (st = '*' and (r = 'area' or exists (select 1 from feature_flags f where f.key = 'corp:' || d.store and f.enabled))))), '[]'::jsonb);
+end $$;
+
+-- For the shop TV (no pass needed): the unsigned ones as cards. Vehicle, stock, salesperson and products only,
+-- the same things the board already shows for any car. No customer, no file names, no paperwork.
+create or replace function public.ts_fd_off_cards(st text)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select case when ts_fd_on(st) then coalesce((select jsonb_agg(row_to_json(x)::jsonb order by x.at) from (
+      select job_id, max(store) as store, max(vehicle) as vehicle, max(stock) as stock, max(salesperson) as salesperson,
+             (array_agg(off_info order by created_at))[1] as off, count(*)::int as n, min(created_at) as at
+        from finance_docs where store = st and off_info is not null and status = 'needs' group by job_id) x), '[]'::jsonb)
+    else '[]'::jsonb end;
+$$;
+
 -- One car's paperwork list (for cars older than the 2-day list, e.g. opened from search).
 create or replace function public.ts_fd_job(tok text, job text)
 returns jsonb language plpgsql security definer set search_path = public as $$
@@ -357,7 +431,8 @@ begin
   ),
   items as (
     select d.job_id, d.store, d.created_at, d.stock, d.vehicle, d.customer, d.salesperson,
-           lower(concat_ws(' ', d.stock, d.vehicle, d.customer, d.salesperson, d.name, d.signer, d.uploaded_by, d.override_by)) as hay
+           lower(concat_ws(' ', d.stock, d.vehicle, d.customer, d.salesperson, d.name, d.signer, d.uploaded_by, d.override_by,
+             d.off_info->>'products', case d.off_info->>'kind' when 'trade' then 'dealer trade' when 'ordered' then 'ordered vehicle' end)) as hay
       from finance_docs d where d.created_at >= since and d.store in (select sid from stores_ok)
     union all
     select i.job_id, i.store, i.created_at, i.stock, i.vehicle, i.customer, i.salesperson,
@@ -375,7 +450,8 @@ begin
       and (coalesce(status, '') = ''
         or (status in ('needs', 'signed', 'override') and exists (select 1 from finance_docs d where d.job_id = c.job_id and d.status = ts_fd_search.status))
         or (status = 'paper' and coalesce((j.data->>'invoicePaper')::boolean, false))
-        or (status = 'noinv' and not exists (select 1 from invoice_photos i where i.job_id = c.job_id)))
+        or (status = 'offsite' and c.job_id like 'off:%')
+        or (status = 'noinv' and c.job_id not like 'off:%' and not exists (select 1 from invoice_photos i where i.job_id = c.job_id)))
   )
   ,
   numbered as (select p.*, row_number() over (order by p.last_at desc, p.job_id) as rn, count(*) over () as cnt from picked p)
@@ -384,6 +460,7 @@ begin
   from (
     select n.rn, n.cnt, n.job_id, n.store, n.last_at, n.stock, n.vehicle, n.customer, n.salesperson,
       n.jd->>'deliveredAt' as delivered_at, coalesce((n.jd->>'invoicePaper')::boolean, false) as paper, (n.jd is null) as cleared,
+      (select d.off_info from finance_docs d where d.job_id = n.job_id and d.off_info is not null limit 1) as off,
       (select coalesce(jsonb_agg(jsonb_build_object('id', d.id, 'name', d.name, 'status', d.status, 'signer', d.signer, 'signed_at', d.signed_at,
           'override_by', d.override_by, 'override_reason', d.override_reason, 'uploaded_by', d.uploaded_by, 'created_at', d.created_at, 'bytes', d.bytes) order by d.created_at), '[]'::jsonb)
         from finance_docs d where d.job_id = n.job_id) as docs,
@@ -495,7 +572,7 @@ begin
       'deliveredAt', j.data->>'deliveredAt', 'unsigned', (select count(*) from finance_docs d where d.job_id = j.id::text and d.status = 'needs'),
       'unverified', coalesce((j.data->>'finUnverified')::boolean, false)) order by j.created_at desc)
     from jobs j
-    where j.created_at >= since and j.data->>'status' = 'delivered'
+    where j.created_at >= (extract(epoch from since) * 1000)::bigint and j.data->>'status' = 'delivered'   -- jobs.created_at is a number (ms), not a date
       and coalesce((j.data->>'finAddon')::boolean, false) = false
       and (r = 'area' or exists (select 1 from feature_flags f where f.key = 'corp:' || (j.data->>'store') and f.enabled))
       and (exists (select 1 from finance_docs d where d.job_id = j.id::text and d.status = 'needs')
@@ -552,6 +629,8 @@ grant execute on function
   public.ts_fd_job(text, text), public.ts_fd_search(text, text, text, int, text, int, int), public.ts_fd_usage(text),
   public.ts_fd_sign(text, uuid, text, text, text), public.ts_fd_sign(text, uuid, text, text, text, jsonb),
   public.ts_fd_override(text, text, text, text), public.ts_fd_del(text, uuid),
+  public.ts_fd_off_part(text, text, uuid, uuid, int, text), public.ts_fd_off_done(text, text, uuid, uuid, text, text, int, text, jsonb),
+  public.ts_fd_off_list(text, text), public.ts_fd_off_cards(text),
   public.ts_inv_add(text, uuid, text, text, text, text), public.ts_inv_del(text, uuid),
   public.ts_fd_catch(text, timestamptz), public.ts_fcodes_get(text), public.ts_fcode_set(text, text, text)
 to anon, authenticated;
@@ -564,6 +643,9 @@ select cron.schedule('ts-findocs-cleanup', '15 9 * * *',
     delete from public.invoice_photos where created_at < now() - interval '90 days';
     delete from public.fd_passes where expires_at < now();
     delete from public.fd_up_parts where created_at < now() - interval '1 day';$$);
+
+-- Tell the board's connection about the new functions right away.
+notify pgrst, 'reload schema';
 
 -- Quick check: should list fd_passes, fd_up_parts, finance_docs, invoice_photos (4 rows).
 select table_name from information_schema.tables
