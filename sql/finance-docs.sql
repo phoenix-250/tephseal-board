@@ -71,6 +71,7 @@ create table if not exists public.finance_docs (
 );
 alter table public.finance_docs add column if not exists sig_place jsonb;   -- where the signer tapped (page + spot)
 alter table public.finance_docs add column if not exists off_info jsonb;    -- "vehicle not here" paperwork: {"kind":"trade|ordered|","products":[...]}
+create index if not exists finance_docs_off on public.finance_docs (store, created_at) where off_info is not null;
 create index if not exists finance_docs_job on public.finance_docs (job_id);
 create index if not exists finance_docs_store_at on public.finance_docs (store, created_at desc);
 alter table public.finance_docs enable row level security;
@@ -358,29 +359,56 @@ begin
   return upid;
 end $$;
 
--- The list: everything still unsigned, plus what was signed in the last 7 days. No files, so it's fast.
+-- What's left on one of these: 'sign' (a PDF isn't signed), 'invoice' (signed, no invoice photo and not marked paper copy) or '' (done).
+create or replace function public.ts_fd_off_left(job text)
+returns text language sql stable security definer set search_path = public as $$
+  select case
+    when exists (select 1 from finance_docs where job_id = job and status = 'needs') then 'sign'
+    when exists (select 1 from invoice_photos where job_id = job) then ''
+    when exists (select 1 from finance_docs where job_id = job and coalesce((off_info->>'paper')::boolean, false)) then ''
+    when exists (select 1 from finance_docs where job_id = job and off_info is not null) then 'invoice'
+    else '' end;
+$$;
+
+-- "No photo, paper copy instead" (same choice a car on the board has). Anyone at the store, not corporate.
+create or replace function public.ts_fd_off_paper(tok text, job text, who text)
+returns void language plpgsql security definer set search_path = public as $$
+declare st text;
+begin
+  select store into st from finance_docs where job_id = job and off_info is not null limit 1;
+  if st is null then raise exception 'no_car'; end if;
+  if ts_fd_role(tok, st) = 'corp' then raise exception 'not_allowed'; end if;
+  update finance_docs set off_info = off_info || jsonb_build_object('paper', true, 'paper_by', left(coalesce(who, ''), 60), 'paper_at', now())
+  where job_id = job and off_info is not null;
+end $$;
+
+-- The list: everything not finished yet, plus what was signed in the last 7 days. No files, so it's fast.
 create or replace function public.ts_fd_off_list(tok text, st text)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare r text;
 begin
   r := ts_fd_role(tok, st);
   if st = '*' and r not in ('area', 'corp') then raise exception 'need_pass'; end if;
-  return coalesce((select jsonb_agg(jsonb_build_object('id', id, 'job_id', job_id, 'store', store, 'name', name, 'uploaded_by', uploaded_by,
-      'created_at', created_at, 'status', status, 'signer', signer, 'signed_at', signed_at, 'stock', stock, 'vehicle', vehicle,
-      'customer', customer, 'salesperson', salesperson, 'off', off_info) order by created_at desc)
-    from finance_docs d where d.off_info is not null and (d.status = 'needs' or d.signed_at > now() - interval '7 days')
+  return coalesce((select jsonb_agg(jsonb_build_object('id', d.id, 'job_id', d.job_id, 'store', d.store, 'name', d.name, 'uploaded_by', d.uploaded_by,
+      'created_at', d.created_at, 'status', d.status, 'signer', d.signer, 'signed_at', d.signed_at, 'stock', d.stock, 'vehicle', d.vehicle,
+      'customer', d.customer, 'salesperson', d.salesperson, 'off', d.off_info, 'todo', t.todo,
+      'inv', (select coalesce(jsonb_agg(jsonb_build_object('id', i.id, 'invoice_no', i.invoice_no, 'taken_by', i.taken_by, 'created_at', i.created_at) order by i.created_at), '[]'::jsonb)
+        from invoice_photos i where i.job_id = d.job_id)) order by d.created_at desc)
+    from finance_docs d cross join lateral (select ts_fd_off_left(d.job_id) as todo) t
+    where d.off_info is not null and (t.todo <> '' or d.signed_at > now() - interval '7 days')
       and ts_fd_on(d.store)
       and (d.store = st or (st = '*' and (r = 'area' or exists (select 1 from feature_flags f where f.key = 'corp:' || d.store and f.enabled))))), '[]'::jsonb);
 end $$;
 
--- For the shop TV (no pass needed): the unsigned ones as cards. Vehicle, stock, salesperson and products only,
+-- For the shop TV (no pass needed): the unfinished ones as cards. Vehicle, stock, salesperson and products only,
 -- the same things the board already shows for any car. No customer, no file names, no paperwork.
 create or replace function public.ts_fd_off_cards(st text)
 returns jsonb language sql stable security definer set search_path = public as $$
   select case when ts_fd_on(st) then coalesce((select jsonb_agg(row_to_json(x)::jsonb order by x.at) from (
       select job_id, max(store) as store, max(vehicle) as vehicle, max(stock) as stock, max(salesperson) as salesperson,
-             (array_agg(off_info order by created_at))[1] as off, count(*)::int as n, min(created_at) as at
-        from finance_docs where store = st and off_info is not null and status = 'needs' group by job_id) x), '[]'::jsonb)
+             jsonb_build_object('kind', (array_agg(off_info order by created_at))[1]->'kind', 'products', (array_agg(off_info order by created_at))[1]->'products') as off,
+             (count(*) filter (where status = 'needs'))::int as n, min(created_at) as at, ts_fd_off_left(job_id) as todo
+        from finance_docs where store = st and off_info is not null group by job_id) x where x.todo <> ''), '[]'::jsonb)
     else '[]'::jsonb end;
 $$;
 
@@ -449,9 +477,10 @@ begin
     where c.hit
       and (coalesce(status, '') = ''
         or (status in ('needs', 'signed', 'override') and exists (select 1 from finance_docs d where d.job_id = c.job_id and d.status = ts_fd_search.status))
-        or (status = 'paper' and coalesce((j.data->>'invoicePaper')::boolean, false))
+        or (status = 'paper' and (coalesce((j.data->>'invoicePaper')::boolean, false)
+          or exists (select 1 from finance_docs d where d.job_id = c.job_id and coalesce((d.off_info->>'paper')::boolean, false))))
         or (status = 'offsite' and c.job_id like 'off:%')
-        or (status = 'noinv' and c.job_id not like 'off:%' and not exists (select 1 from invoice_photos i where i.job_id = c.job_id)))
+        or (status = 'noinv' and not exists (select 1 from invoice_photos i where i.job_id = c.job_id)))
   )
   ,
   numbered as (select p.*, row_number() over (order by p.last_at desc, p.job_id) as rn, count(*) over () as cnt from picked p)
@@ -459,8 +488,10 @@ begin
   select coalesce(max(x.cnt), 0), coalesce(jsonb_agg(row_to_json(x)::jsonb order by x.rn), '[]'::jsonb) into tot, res
   from (
     select n.rn, n.cnt, n.job_id, n.store, n.last_at, n.stock, n.vehicle, n.customer, n.salesperson,
-      n.jd->>'deliveredAt' as delivered_at, coalesce((n.jd->>'invoicePaper')::boolean, false) as paper, (n.jd is null) as cleared,
-      (select d.off_info from finance_docs d where d.job_id = n.job_id and d.off_info is not null limit 1) as off,
+      n.jd->>'deliveredAt' as delivered_at, (coalesce((n.jd->>'invoicePaper')::boolean, false)
+        or exists (select 1 from finance_docs d where d.job_id = n.job_id and coalesce((d.off_info->>'paper')::boolean, false))) as paper, (n.jd is null) as cleared,
+      coalesce((select d.off_info from finance_docs d where d.job_id = n.job_id and d.off_info is not null limit 1),
+        case when n.job_id like 'off:%' then '{}'::jsonb end) as off,
       (select coalesce(jsonb_agg(jsonb_build_object('id', d.id, 'name', d.name, 'status', d.status, 'signer', d.signer, 'signed_at', d.signed_at,
           'override_by', d.override_by, 'override_reason', d.override_reason, 'uploaded_by', d.uploaded_by, 'created_at', d.created_at, 'bytes', d.bytes) order by d.created_at), '[]'::jsonb)
         from finance_docs d where d.job_id = n.job_id) as docs,
@@ -533,17 +564,23 @@ returns uuid language plpgsql security definer set search_path = public as $$
 declare j jsonb; st text; r text; sn jsonb;
 begin
   if exists (select 1 from invoice_photos where id = pid) then return pid; end if;   -- already saved (a retry)
-  select data into j from jobs where id::text = job;
-  if j is null then raise exception 'no_car'; end if;
-  st := j->>'store';
+  if job like 'off:%' then   -- "vehicle not here" paperwork: no car, so the details come from the paperwork
+    select d.store, jsonb_build_object('stock', d.stock, 'vehicle', d.vehicle, 'customer', d.customer, 'salesperson', d.salesperson) into st, sn
+      from finance_docs d where d.job_id = job and d.off_info is not null order by d.created_at limit 1;
+    if st is null then raise exception 'no_car'; end if;
+  else
+    select data into j from jobs where id::text = job;
+    if j is null then raise exception 'no_car'; end if;
+    st := j->>'store'; sn := ts_fd_snap(j);
+  end if;
   r := ts_fd_role(tok, st);
   if r = 'corp' then raise exception 'need_pass'; end if;
   if (select count(*) from invoice_photos where job_id = job) >= 2 then raise exception 'two_max'; end if;
-  sn := ts_fd_snap(j);
   insert into invoice_photos (id, job_id, store, img, invoice_no, taken_by, stock, vehicle, customer, salesperson)
   values (pid, job, st, img, left(coalesce(trim(invno), ''), 40), left(coalesce(who, ''), 60),
     sn->>'stock', sn->>'vehicle', sn->>'customer', sn->>'salesperson')
   on conflict (id) do nothing;
+  if job like 'off:%' then update finance_docs set off_info = off_info - 'paper' - 'paper_by' - 'paper_at' where job_id = job and off_info ? 'paper'; end if;
   perform ts_fd_mark(job);
   return pid;
 end $$;
@@ -620,7 +657,7 @@ begin
   end if;
 end $$;
 
-revoke all on function public.ts_fd_on(text), public.ts_fd_role(text, text), public.ts_fd_mark(text), public.ts_fd_today(text), public.ts_fd_recent(text), public.ts_fd_snap(jsonb)
+revoke all on function public.ts_fd_on(text), public.ts_fd_role(text, text), public.ts_fd_mark(text), public.ts_fd_today(text), public.ts_fd_recent(text), public.ts_fd_snap(jsonb), public.ts_fd_off_left(text)
   from public, anon, authenticated;
 grant execute on function
   public.ts_fd_pass(text, text), public.ts_fd_pass_ok(text, text), public.ts_fd_has_fcode(text), public.ts_fd_pending(text), public.ts_fd_check(text),
@@ -630,7 +667,7 @@ grant execute on function
   public.ts_fd_sign(text, uuid, text, text, text), public.ts_fd_sign(text, uuid, text, text, text, jsonb),
   public.ts_fd_override(text, text, text, text), public.ts_fd_del(text, uuid),
   public.ts_fd_off_part(text, text, uuid, uuid, int, text), public.ts_fd_off_done(text, text, uuid, uuid, text, text, int, text, jsonb),
-  public.ts_fd_off_list(text, text), public.ts_fd_off_cards(text),
+  public.ts_fd_off_list(text, text), public.ts_fd_off_cards(text), public.ts_fd_off_paper(text, text, text),
   public.ts_inv_add(text, uuid, text, text, text, text), public.ts_inv_del(text, uuid),
   public.ts_fd_catch(text, timestamptz), public.ts_fcodes_get(text), public.ts_fcode_set(text, text, text)
 to anon, authenticated;
